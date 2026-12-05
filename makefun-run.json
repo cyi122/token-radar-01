@@ -1,0 +1,20 @@
+{
+  "competition": "token-radar-01",
+  "command": "node main.ts --input kit/input/snapshot.json --snapshot-date 2026-11-14",
+  "node": "v24.22.1",
+  "snapshot_file": "kit/input/snapshot.json",
+  "snapshot_date": "2026-11-14",
+  "snapshot_protocols": 758,
+  "board_rows": 198,
+  "watchlist_rows": 40,
+  "board_sha256": "8ea9a99b6e345dc84f7f1922b60a595012d12d2cbdeb978def782e313ca2921e",
+  "dossier_sha256": "c9c3cc87fbd3c864cb7c96b1560b7e15e3d9cd202957f1f1bda4eb742bea7b53",
+  "counts": {
+    "input": 758,
+    "normalised": 758,
+    "with_token": 417,
+    "tokenless": 341,
+    "excluded_product": 143,
+    "below_tvl_floor": 0
+  }
+}

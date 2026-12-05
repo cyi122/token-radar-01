@@ -1,0 +1,1 @@
+{"description":"Pre-token launch radar: ranks unlaunched protocols by implied launch value from a sealed DefiLlama snapshot.","engines":{"node":">=22.18"},"license":"MIT","main":"main.ts","name":"token-launch-radar","scripts":{"start":"node main.ts"},"type":"module","version":"1.0.0"}
