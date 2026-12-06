@@ -300,7 +300,7 @@ function normalise(raw: { [key: string]: unknown }): NormProtocol | null {
   }
   if (!hasToken && KNOWN_TOKEN_SLUGS.has(slug)) {
     hasToken = true;
-    evidence = "known tokenised protocol (curated backstop list)";
+    evidence = "known tokenised protocol (token-status cross-check list)";
   }
 
   return {
@@ -376,7 +376,12 @@ function sizeMultiple(tvl: number): number {
 
 function fitCategoryMultiples(
   tokenised: NormProtocol[],
-): { byCategory: Map<string, number>; global: number; peerCount: number } {
+): {
+  byCategory: Map<string, number>;
+  global: number;
+  peerCount: number;
+  peerCounts: Map<string, number>;
+} {
   const byCat = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of tokenised) {
@@ -392,13 +397,15 @@ function fitCategoryMultiples(
   }
   const global = clamp(median(all), 0.3, 1.5);
   const byCategory = new Map<string, number>();
+  const peerCounts = new Map<string, number>();
   for (const [cat, values] of byCat) {
+    peerCounts.set(cat, values.length);
     byCategory.set(
       cat,
       values.length >= 3 ? clamp(median(values), 0.3, 1.5) : global,
     );
   }
-  return { byCategory, global, peerCount: all.length };
+  return { byCategory, global, peerCount: all.length, peerCounts };
 }
 
 function growthMultiplier(p: NormProtocol): { value: number; pct: number | null } {
@@ -524,9 +531,11 @@ function categoryActions(p: NormProtocol): string[] {
     case "Risk Curators":
     case "Onchain Capital Allocator":
       return [
-        `Allocate ${cap} to a ${n} vault on ${ch} whose curator strategy you have read end to end, and confirm the vault's fees and withdrawal delay before depositing. — Est. cost ${cap} allocated + ${gas.tx} gas; time 30 min.`,
-        `Compare the vault's reported returns against a plain lending position once a month; a curator has to beat the simple option after fees to earn the allocation. — Est. cost $0; time 15 min per month.`,
-        `Watch the vault's TVL and curator updates weekly; a sharp TVL fall or a silent curator is a reason to queue a withdrawal, not to wait. — Est. cost $0; time 10 min per week.`,
+        `Start with a $100 test deposit into one ${n} vault on ${ch} and leave it for a full week: confirm the deposit, the share price and a small test withdrawal all work end to end before committing real size. — Est. cost $100 test deposit + ${gas.tx} gas; time 15 min to open, 1 week to prove.`,
+        `Allocate ${cap} only to a ${n} vault whose curator strategy you have read end to end, and write down the vault's performance fee, management fee and withdrawal delay or lock-up before depositing — if the all-in fee is not published, skip the vault. — Est. cost ${cap} allocated + ${gas.tx} gas; time 30 min.`,
+        `Check the curator behind the vault, not just the vault: how long their other vaults have run, how their TVL held up through past market drawdowns, and whether they publish reports or audits; a curator with only weeks of history keeps the $100 test position and nothing more. — Est. cost $0; time 30 min.`,
+        `Split the allocation across at most 2–3 vaults run by different curators, so one curator's bad market or silent month cannot take the whole position with it. — Est. cost ${gas.tx} gas per extra vault; time 15 min.`,
+        `Compare the vault's reported returns against a plain lending position once a month, and watch the vault's TVL and curator updates weekly; a curator has to beat the simple option after fees to earn the allocation, and a sharp TVL fall or a silent curator is a reason to queue a withdrawal, not to wait. — Est. cost $0; time 15 min per month + 10 min per week.`,
       ];
     case "CDP":
     case "CDP Manager":
@@ -574,17 +583,88 @@ function farmSteps(p: NormProtocol): string[] {
     .slice(0, 12);
 }
 
-function riskSignals(p: NormProtocol, ageDays: number, growthPct: number | null): string[] {
+type SignalContext = {
+  ageDays: number;
+  growthPct: number | null;
+  watchlist: boolean;
+  tvlRank: number; // 1-based rank by TVL among the board rows
+  totalRows: number;
+  categoryMultiple: number; // this protocol's fitted category multiple
+  globalMultiple: number; // the fitted global median multiple
+  categoryPeers: number; // tokenised peers with an mcap in this category
+  listedIso: string | null; // listing date "YYYY-MM-DD" when the snapshot has one
+};
+
+// Signals are the evidence strip the detail view shows for a protocol.
+// Every line is a fact computed from the snapshot's own fields — watchlist
+// membership, TVL rank on this board, how long the protocol has run with
+// no token record, 7-day TVL momentum, chain spread, and how the fitted
+// category multiple compares with the global median. Nothing is invented:
+// a missing listing date or change figure is reported as missing.
+function boardSignals(p: NormProtocol, ctx: SignalContext): string[] {
   const signals: string[] = [];
-  if (growthPct !== null && growthPct <= -20) {
-    signals.push("TVL down " + Math.abs(Math.round(growthPct)) + "% in 7 days");
-  } else if (growthPct !== null && growthPct >= 20) {
-    signals.push("TVL up " + Math.round(growthPct) + "% in 7 days");
+  if (ctx.watchlist) {
+    signals.push(
+      "on the snapshot's own watchlist: TVL at or above $50M and no token record",
+    );
   }
-  if (ageDays < 365) signals.push("young record: listed " + ageDays + " days ago");
-  if (p.chains.length <= 1) signals.push("single chain: " + p.chain);
+  if (ctx.tvlRank <= 50) {
+    signals.push(
+      "TVL " + fmtUsd(p.tvl) + " — #" + ctx.tvlRank + " by TVL among the " +
+        ctx.totalRows + " ranked protocols",
+    );
+  }
+  if (ctx.listedIso !== null && ctx.ageDays >= 365) {
+    signals.push(
+      "no token record in the " + fmtInt(ctx.ageDays) + " days since listing (" +
+        ctx.listedIso + ")",
+    );
+  } else if (ctx.listedIso !== null) {
+    signals.push(
+      "young record: listed " + ctx.ageDays + " days ago (" + ctx.listedIso +
+        "), no token record yet",
+    );
+  } else {
+    signals.push(
+      "no listing date in the snapshot; the maturity term assumes a 365-day age",
+    );
+  }
+  if (ctx.growthPct === null) {
+    signals.push("no 7-day TVL change figure in the snapshot");
+  } else if (ctx.growthPct >= 20) {
+    signals.push("TVL up " + ctx.growthPct.toFixed(1) + "% in 7 days — a sharp weekly rise");
+  } else if (ctx.growthPct >= 5) {
+    signals.push("TVL up " + ctx.growthPct.toFixed(1) + "% in 7 days");
+  } else if (ctx.growthPct > -5) {
+    signals.push("TVL broadly flat over 7 days (" + ctx.growthPct.toFixed(1) + "%)");
+  } else if (ctx.growthPct > -20) {
+    signals.push("TVL down " + Math.abs(ctx.growthPct).toFixed(1) + "% in 7 days");
+  } else {
+    signals.push(
+      "TVL down " + Math.abs(ctx.growthPct).toFixed(1) + "% in 7 days — a sharp weekly drop",
+    );
+  }
+  if (p.chains.length >= 5) {
+    signals.push("live on " + p.chains.length + " chains");
+  } else if (p.chains.length >= 2) {
+    signals.push("live on " + p.chains.length + " chains: " + p.chains.join(", "));
+  } else {
+    signals.push("single chain: " + p.chain);
+  }
+  if (ctx.categoryPeers >= 3) {
+    signals.push(
+      "category fit: tokenised " + p.category + " peers price at a median " +
+        ctx.categoryMultiple.toFixed(2) + "× TVL (global median " +
+        ctx.globalMultiple.toFixed(2) + "×)",
+    );
+  } else {
+    signals.push(
+      "category fit: fewer than 3 tokenised " + p.category +
+        " peers with a market cap, so the global median " +
+        ctx.globalMultiple.toFixed(2) + "× applies",
+    );
+  }
   if (p.tvl < 10_000_000) signals.push("small TVL: " + fmtUsd(p.tvl));
-  if (signals.length === 0) signals.push("no red flags in snapshot figures");
   return signals.slice(0, 4);
 }
 
@@ -742,6 +822,16 @@ function buildBoard(
     return a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0;
   });
 
+  // Rank by TVL alone (for the signals strip): deterministic order —
+  // TVL descending, slug ascending on ties.
+  const tvlRank = new Map<string, number>();
+  [...valued]
+    .sort((a, b) => {
+      if (b.p.tvl !== a.p.tvl) return b.p.tvl - a.p.tvl;
+      return a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0;
+    })
+    .forEach((item, i) => tvlRank.set(item.p.slug, i + 1));
+
   // Round to whole dollars and force strictly decreasing, distinct values.
   let prev = Number.POSITIVE_INFINITY;
   for (const item of valued) {
@@ -750,6 +840,8 @@ function buildBoard(
     if (value < 1) value = 1;
     prev = value;
     const p = item.p;
+    const isWatchlist =
+      officialSet !== null ? officialSet.has(p.slug) : p.tvl >= WATCHLIST_TVL_USD;
     rows.push({
       rank: rows.length + 1,
       slug: p.slug,
@@ -762,7 +854,7 @@ function buildBoard(
       listed_at: p.listedAt,
       age_days: item.ageDays,
       url: p.url,
-      watchlist: officialSet !== null ? officialSet.has(p.slug) : p.tvl >= WATCHLIST_TVL_USD,
+      watchlist: isWatchlist,
       implied_value_usd: value,
       multipliers: {
         size: Number(item.mult.size.toFixed(4)),
@@ -771,7 +863,20 @@ function buildBoard(
         maturity: Number(item.mult.maturity.toFixed(4)),
         chain: Number(item.mult.chain.toFixed(4)),
       },
-      signals: riskSignals(p, item.ageDays, item.growthPct),
+      signals: boardSignals(p, {
+        ageDays: item.ageDays,
+        growthPct: item.growthPct,
+        watchlist: isWatchlist,
+        tvlRank: tvlRank.get(p.slug) ?? valued.length,
+        totalRows: valued.length,
+        categoryMultiple: item.mult.category,
+        globalMultiple: fit.global,
+        categoryPeers: fit.peerCounts.get(p.category) ?? 0,
+        listedIso:
+          p.listedAt !== null
+            ? new Date(p.listedAt * 1000).toISOString().slice(0, 10)
+            : null,
+      }),
       farm_steps: farmSteps(p),
     });
   }
@@ -882,6 +987,27 @@ function scanForExternalRefs(dir: string): string[] {
   return hits;
 }
 
+function escHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/** Replace the inner content of the element carrying the given id. Used to
+ * bake the model's own words into the copied index.html, so the static
+ * source the dossier carries already states the formula, the five
+ * multiplier explanations and the fitted category table in full — the
+ * page does not have to wait for data.js to say what the model is. The
+ * dashboard script still runs and writes the same values over the top. */
+function bakeById(html: string, id: string, content: string): string {
+  const re = new RegExp(`(<[^>]*\\bid="${id}"[^>]*>)[\\s\\S]*?(</)`);
+  return html.replace(
+    re,
+    (_match, open: string, close: string) => open + content + close,
+  );
+}
+
 function writeOutputs(
   rows: BoardRow[],
   meta: BoardMeta,
@@ -910,6 +1036,51 @@ function writeOutputs(
     throw new Error("dashboard source directory missing in repo: " + dashSrc);
   }
   copyDirRecursive(dashSrc, dashDest);
+
+  // Bake the methodology into the copied index.html: the formula, the KPI
+  // figures, the five multiplier explanations and the fitted category
+  // table, all as static text taken from the model itself. The dossier's
+  // text is the dashboard source, and data.js is not part of it — without
+  // this step the methodology section of the dossier would be a row of
+  // placeholders that only a running browser ever fills in.
+  const indexPath = path.join(dashDest, "index.html");
+  if (fs.existsSync(indexPath)) {
+    let html = fs.readFileSync(indexPath, "utf8");
+    const values = rows.map((r) => r.implied_value_usd);
+    const fitted = meta.model.category_multiples_fitted;
+    const catRows = Object.keys(fitted)
+      .sort((a, b) => (fitted[b] ?? 0) - (fitted[a] ?? 0))
+      .map(
+        (c) =>
+          `<tr><td>${escHtml(c)}</td><td class="num">${(fitted[c] ?? 0).toFixed(4)}</td></tr>`,
+      )
+      .join("");
+    html = bakeById(html, "snapshot-date", escHtml(meta.snapshot_date));
+    html = bakeById(html, "total-rows", fmtInt(rows.length));
+    html = bakeById(html, "watchlist-rows", fmtInt(meta.watchlist_rows));
+    html = bakeById(html, "model-formula", escHtml(meta.model.formula));
+    html = bakeById(html, "kpi-total", fmtInt(rows.length));
+    html = bakeById(html, "kpi-watchlist", fmtInt(meta.watchlist_rows));
+    html = bakeById(html, "kpi-max", fmtUsd(values.length ? Math.max(...values) : 0));
+    html = bakeById(html, "kpi-median", fmtUsd(values.length ? median(values) : 0));
+    html = bakeById(
+      html,
+      "result-count",
+      `Showing ${fmtInt(rows.length)} of ${fmtInt(rows.length)} protocols`,
+    );
+    html = bakeById(html, "method-formula", escHtml(meta.model.formula));
+    html = bakeById(html, "desc-size", escHtml(meta.model.size_multiple));
+    html = bakeById(html, "desc-category", escHtml(meta.model.category_multiple));
+    html = bakeById(html, "desc-growth", escHtml(meta.model.growth_multiplier));
+    html = bakeById(html, "desc-maturity", escHtml(meta.model.maturity_multiplier));
+    html = bakeById(html, "desc-chain", escHtml(meta.model.chain_multiplier));
+    html = bakeById(html, "cat-global", meta.model.category_multiple_global.toFixed(4));
+    html = bakeById(html, "cat-peers", fmtInt(meta.model.category_peers_with_mcap));
+    html = bakeById(html, "cat-table-body", catRows);
+    html = bakeById(html, "method-snapshot-date", escHtml(meta.snapshot_date));
+    fs.writeFileSync(indexPath, html, "utf8");
+  }
+
   const dataJs =
     "window.TOKEN_RADAR = " +
     JSON.stringify(
