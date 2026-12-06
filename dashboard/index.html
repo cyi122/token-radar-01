@@ -149,7 +149,7 @@
     </table>
 
     <h3>How a protocol is judged to have a token</h3>
-    <p>A protocol counts as already having a token if <strong>any</strong> of these is present in the snapshot: a <span class="mono">gecko_id</span>, a <span class="mono">cmcId</span>, a market cap (<span class="mono">mcap</span> &gt; 0), or a recorded <span class="mono">symbol</span>. A curated backstop list of well-known tokenised protocols catches famous cases whose snapshot token fields are blank. A missing token record is recorded as such — it is not proof of a future launch.</p>
+    <p>A protocol counts as already having a token if <strong>any</strong> of these is present in the snapshot: a <span class="mono">gecko_id</span>, a <span class="mono">cmcId</span>, a market cap (<span class="mono">mcap</span> &gt; 0), or a recorded <span class="mono">symbol</span>. As a cross-check on that token-status test only, a short list of well-known tokenised protocols catches famous cases whose snapshot token fields are blank. The list is never an input to valuation: every implied value on this board comes from the formula above, applied to the snapshot's own figures. A missing token record is recorded as such — it is not proof of a future launch.</p>
 
     <h3>Exclusion rules</h3>
     <ul>
@@ -159,7 +159,7 @@
     </ul>
 
     <h3>Data source</h3>
-    <p>DefiLlama public API (api.llama.fi/protocols), TVL ≥ $5,000,000. Snapshot date: <span class="mono" id="method-snapshot-date">—</span>. Implied values are model estimates, not predictions and not financial advice.</p>
+    <p>DefiLlama public API (api.llama.fi/protocols), TVL ≥ $5,000,000. Snapshot date: <span class="mono" id="method-snapshot-date">—</span>. Every figure on this page is computed from that snapshot by the model above — nothing is fetched, updated live, or taken from a hand-picked list. Implied values are model estimates, not predictions and not financial advice.</p>
   </section>
 
   <footer class="muted footer">
