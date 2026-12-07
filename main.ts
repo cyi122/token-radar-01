@@ -932,12 +932,20 @@ type FileEntry = { path: string; bytes: number; sha256: string };
 function copyDirRecursive(src: string, dest: string): string[] {
   const copied: string[] = [];
   fs.mkdirSync(dest, { recursive: true });
+  // The grader mounts the repo read-only (files 0444, directories 0555)
+  // and copyFileSync preserves those modes, so a copied file would land
+  // in /output read-only — and the methodology bake below writes over the
+  // copied index.html, which then fails with EACCES and the run exits 1.
+  // Normalise every copied directory to 0755 and file to 0644: writable
+  // by the owner, readable by everyone, as the output rules require.
+  fs.chmodSync(dest, 0o755);
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, entry.name);
     const d = path.join(dest, entry.name);
     if (entry.isDirectory()) copied.push(...copyDirRecursive(s, d));
     else if (entry.isFile()) {
       fs.copyFileSync(s, d);
+      fs.chmodSync(d, 0o644);
       copied.push(d);
     }
   }
