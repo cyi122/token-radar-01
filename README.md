@@ -5,8 +5,13 @@
 # Token Launch Radar — make.fun "Build the best token launch radar" (token-radar-01)
 
 A radar for token launches that have **not happened yet**: it ranks DeFi
-protocols that record no token, by the implied value a token launch would
-plausibly have, and gives every ranked protocol a costed farm plan.
+protocols that record no token, by the expected value of a token launch —
+a launch value fitted from the snapshot's own tokenised peers, multiplied
+by the cohort's fitted launch odds — and gives every ranked protocol a
+farm plan whose economics are netted to the dollar under one stated
+scenario. The dashboard ("FATHOM") leads with the validation evidence:
+every model term had to earn its place on two held-out tests, and the
+rejections are printed, not hidden.
 
 ## What it does
 
@@ -21,17 +26,35 @@ plausibly have, and gives every ranked protocol a costed farm plan.
   watchlist names a protocol anyway (the list is authoritative for
   coverage; five of its 40 sit in categories the model otherwise excludes).
 - Values every remaining protocol with a reproducible model built only from
-  the snapshot's own figures:
+  the snapshot's own figures, in two halves that are each validated out of
+  sample before use:
 
-  `implied_value = TVL × size multiple × category multiple × growth multiplier × maturity multiplier × chain multiplier`
+  `implied_value_usd = expected value = launch_value × launch_odds`
 
-  - Size: log-tiered 0.40 at $5M TVL falling to 0.15 at $100B TVL.
-  - Category: median market-cap / TVL of same-category protocols whose token
-    already trades (≥ 3 peers with an mcap, else the global median),
-    clamped to [0.30, 1.50].
-  - Growth: 1 + 0.8 × clamp(7-day TVL change, −80%, +200%).
-  - Maturity: 0.55 + 0.60 × min(listing age, 1460 days) / 1460.
-  - Chain: 1 + 0.03 per extra chain, capped at 1.12.
+  - Launch value: a log-log size curve `log(market cap) = a + b × log(TVL)`
+    fitted on the snapshot's priced peers (protocols whose token trades
+    with a recorded market cap). Three curve forms (flat, ordinary least
+    squares, Huber-robust) compete on walk-forward and leave-one-out
+    held-out miss; the winner prices every candidate.
+  - Term admission: candidate adjustment terms (category, growth,
+    maturity, chain count, and a placebo control) are admitted only if
+    each improves **both** held-out misses by at least 1%. In this build
+    all five were rejected — the size curve alone survived, and the full
+    ablation table is baked into the dashboard as evidence.
+  - Launch odds: the tokenisation rate of the protocol's age × category
+    cohort across all 758 snapshot protocols, with hierarchical shrinkage;
+    validated by leave-one-out Brier score against the base rate.
+  - Uncertainty: a P25–P75 value band from the curve's held-out residuals
+    (measured coverage printed on the page) and a per-row rank range from
+    200 seeded bootstrap refits.
+  - Farm economics: under one stated scenario (launch pool, competing
+    capital, gas and time costs all printed on the page), each plan is
+    netted to the dollar and rated WORTH IT / MARGINAL / SKIP; the
+    dashboard's sliders re-run the verdicts live under other assumptions.
+  - A ledger accounts for all 758 snapshot protocols in named lanes —
+    ranked, priced peers, tokenised without a market cap, excluded
+    products (with reasons), below the TVL floor — so nothing is silently
+    dropped.
 - Writes `/output/board.json` (ranked board, consecutive ranks, positive
   whole-dollar implied values in nonincreasing order, 3–12 farm steps per
   row), `/output/dashboard/` (offline static site), `/output/data.js` (the
@@ -54,9 +77,11 @@ node main.ts --check --output-dir out
 ```
 
 Then open `out/dashboard/index.html` in a browser (works offline, no server
-needed). URL parameters: `?row=<slug>` opens a protocol's detail drawer,
-`?watchlist=1` shows the watchlist only, `?q=<text>` prefills search,
-`?sort=<implied|tvl|growth|age>` sets the sort order.
+needed). URL parameters: `?row=<slug>` opens a protocol's detail drawer
+(with its position plotted on the size curve), `?watchlist=1` shows the
+watchlist only, `?q=<text>` prefills search,
+`?sort=<implied|launch|odds|tvl|net|growth|age>` sets the sort order,
+`?verdict=<WORTH IT|MARGINAL|SKIP>` filters by farm verdict.
 
 ## Files
 
@@ -82,6 +107,11 @@ snapshot's watchlist covered; board.json ≤ 8 MiB; dashboard ≤ 4 MiB /
 ≤ 400 files with no external dependencies; screenshots 3–4 files, each
 ≤ 512 KiB, long side ≤ 1,440 px, short side ≥ 800 px; dossier.json
 ≤ 1.5 MiB and byte-identical to a fresh `buildDossier` of the output.
+Four further self-checks cover the v4 model: expected value equals
+launch × odds on every row with the band containing the row; farm verdict
+arithmetic (net = gross − cost, labels matching the stated thresholds);
+at least three model-reading signals on each of the top 25 rows; and the
+758-protocol ledger summing exactly to the snapshot count.
 
 ## Limitations
 
