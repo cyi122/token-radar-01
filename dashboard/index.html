@@ -3,41 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar</title>
+<title>FATHOM — Pre-Token Launch Radar</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="wrap">
 
   <header class="panel hero">
-    <h1>Token Launch Radar</h1>
-    <p class="subtitle">
-      Snapshot <span class="mono" id="snapshot-date">—</span>
-      &nbsp;·&nbsp; <span id="total-rows">—</span> protocols ranked
-      &nbsp;·&nbsp; <span id="watchlist-rows">—</span> on the watchlist
-    </p>
+    <div class="brand-row">
+      <div>
+        <h1>FATHOM</h1>
+        <p class="brand-sub">PRE-TOKEN LAUNCH RADAR</p>
+      </div>
+      <p class="hero-meta">
+        Snapshot <span class="mono" id="snapshot-date">—</span><br>
+        <span id="total-rows">—</span> protocols ranked · <span id="watchlist-rows">—</span> on the watchlist
+      </p>
+    </div>
     <p class="formula mono" id="model-formula">—</p>
-    <p class="note">Ranking protocols that have not launched a token yet, by implied launch value. Open this file directly — it works fully offline.</p>
+    <p class="note">Every protocol below has no token record in the snapshot. The board ranks them by expected launch value — a launch value fitted from the snapshot's own priced peers, multiplied by the cohort's fitted launch odds. Both halves were validated out of sample before use; the evidence is on this page. Works fully offline.</p>
   </header>
 
-  <section class="kpis" aria-label="Key figures">
-    <div class="panel kpi">
-      <div class="kpi-label">Protocols ranked</div>
-      <div class="kpi-value mono" id="kpi-total">—</div>
+  <p class="integrity mono" id="integrity-line">—</p>
+
+  <section class="scoreboard" aria-label="Validation scoreboard">
+    <div class="panel score">
+      <div class="score-label">Size curve, held-out</div>
+      <div class="score-value" id="sb-curve">—</div>
     </div>
-    <div class="panel kpi">
-      <div class="kpi-label">Watchlist</div>
-      <div class="kpi-value mono" id="kpi-watchlist">—</div>
+    <div class="panel score">
+      <div class="score-label">Launch odds, leave-one-out</div>
+      <div class="score-value" id="sb-odds">—</div>
     </div>
-    <div class="panel kpi">
-      <div class="kpi-label">Highest implied value</div>
-      <div class="kpi-value mono" id="kpi-max">—</div>
+    <div class="panel score">
+      <div class="score-label">Value band honesty</div>
+      <div class="score-value" id="sb-band">—</div>
     </div>
-    <div class="panel kpi">
-      <div class="kpi-label">Median implied value</div>
-      <div class="kpi-value mono" id="kpi-median">—</div>
+    <div class="panel score">
+      <div class="score-label">Term admission</div>
+      <div class="score-value" id="sb-terms">—</div>
     </div>
   </section>
+
+  <p class="kpi-line mono">
+    <span id="kpi-total">—</span> ranked · total expected value <span id="kpi-ev">—</span> · median launch odds <span id="kpi-odds">—</span> · <span id="kpi-worth">—</span> farm plans rated WORTH IT
+  </p>
 
   <section class="panel controls" aria-label="Filters">
     <div class="control">
@@ -51,6 +61,15 @@
     <div class="control">
       <label for="chain">Chain</label>
       <select id="chain"><option value="">All chains</option></select>
+    </div>
+    <div class="control">
+      <label for="verdict">Farm verdict</label>
+      <select id="verdict">
+        <option value="">All verdicts</option>
+        <option value="WORTH IT">WORTH IT</option>
+        <option value="MARGINAL">MARGINAL</option>
+        <option value="SKIP">SKIP</option>
+      </select>
     </div>
     <div class="control check">
       <label><input id="watchlist-only" type="checkbox"> Watchlist only</label>
@@ -70,15 +89,21 @@
     <div class="control">
       <label for="sort">Sort</label>
       <select id="sort">
-        <option value="implied">Implied value ↓</option>
+        <option value="implied">Expected value ↓</option>
+        <option value="launch">Launch value ↓</option>
+        <option value="odds">Launch odds ↓</option>
         <option value="tvl">TVL ↓</option>
+        <option value="net">Farm net $ ↓</option>
         <option value="growth">7d growth ↓</option>
         <option value="age">Age ↑</option>
       </select>
     </div>
   </section>
 
-  <p class="result-count" id="result-count">—</p>
+  <div class="result-row">
+    <p class="result-count" id="result-count">—</p>
+    <button id="export-csv" type="button">Export CSV</button>
+  </div>
 
   <section class="panel table-panel">
     <table id="board">
@@ -87,38 +112,74 @@
           <th class="num">Rank</th>
           <th>Protocol</th>
           <th>Category</th>
-          <th>Chain</th>
           <th class="num">TVL</th>
-          <th class="num">7d %</th>
-          <th class="num">Implied value</th>
-          <th class="center">Watchlist</th>
+          <th class="num">Launch value</th>
+          <th class="num">Odds</th>
+          <th class="num">Expected value</th>
+          <th class="num">Rank range</th>
+          <th class="center">Farm verdict</th>
         </tr>
       </thead>
       <tbody id="board-body">
-        <tr><td colspan="8" class="muted">Loading…</td></tr>
+        <tr><td colspan="9" class="muted">Loading…</td></tr>
       </tbody>
     </table>
   </section>
 
-  <section class="panel sandbox" aria-label="Model sandbox">
-    <h2>Model sandbox</h2>
-    <p class="muted">Recompute the displayed implied values with your own weights. Sandbox numbers are for what-if testing only — they do not change board.json.</p>
+  <section class="panel sandbox" aria-label="Farm scenario sandbox">
+    <h2>Farm scenario sandbox</h2>
+    <p class="muted">The board's verdicts are computed under scenario <span class="mono" id="sandbox-scenario">F-1</span>. Move the two pricing assumptions and every verdict on the board is recomputed live — the gas and capital figures stay as stated. Sandbox numbers do not change board.json.</p>
     <div class="sliders">
       <div class="slider-row">
-        <label for="growth-weight">Growth weight <span class="mono" id="growth-weight-val">0.80</span></label>
-        <input id="growth-weight" type="range" min="0" max="1.5" step="0.05" value="0.8">
-        <span class="slider-range mono">0 – 1.5</span>
+        <label for="pool-share">Launch pool share <span class="mono" id="pool-share-val">5.0%</span></label>
+        <input id="pool-share" type="range" min="1" max="10" step="0.5" value="5">
+        <span class="slider-range mono">1% – 10%</span>
       </div>
       <div class="slider-row">
-        <label for="maturity-spread">Maturity spread <span class="mono" id="maturity-spread-val">0.60</span></label>
-        <input id="maturity-spread" type="range" min="0" max="1.2" step="0.05" value="0.6">
-        <span class="slider-range mono">0 – 1.2</span>
+        <label for="hourly-rate">Your time is worth <span class="mono" id="hourly-rate-val">$15/h</span></label>
+        <input id="hourly-rate" type="range" min="0" max="40" step="1" value="15">
+        <span class="slider-range mono">$0 – $40/h</span>
       </div>
-      <button id="sandbox-reset" type="button">Reset to defaults</button>
+      <button id="sandbox-reset" type="button">Reset to scenario F-1</button>
     </div>
-    <p class="mono sandbox-formula" id="sandbox-formula">growth′ = 1 + w × clamp(g, −0.8, 2.0) &nbsp;·&nbsp; maturity′ = 0.55 + s × min(age, 1460) / 1460</p>
-    <h3>Top 5 by sandbox implied value</h3>
+    <p class="mono sandbox-line" id="verdict-counts">—</p>
+    <h3>Top 5 by farm net under your scenario</h3>
     <ol id="sandbox-top" class="sandbox-top"></ol>
+  </section>
+
+  <section class="panel validation" id="validation" aria-label="Model validation">
+    <h2>Model validation — the evidence</h2>
+
+    <h3>1 · The size curve: three forms competed, one won</h3>
+    <p class="muted">log(market cap) = a + b × log(TVL), fitted on the snapshot's priced peers. Held-out miss factor: the typical prediction is off by this multiple (lower is better). Walk-forward — fit on the older half of dated peers, test on the newer half — decides; leave-one-out breaks ties.</p>
+    <table class="data-table">
+      <thead><tr><th>Curve form</th><th class="num">Leave-one-out miss</th><th class="num">Walk-forward miss</th></tr></thead>
+      <tbody id="curve-table-body"></tbody>
+    </table>
+
+    <h3>2 · Term admission: every term had to pass both tests</h3>
+    <p class="muted">Candidate terms were tried in a fixed order on top of the winning curve. A term entered the model only if it improved <strong>both</strong> held-out misses by at least 1%. The last row is a placebo control — another protocol's growth, assigned deterministically — included so the table shows the procedure catching a term that has no business predicting anything.</p>
+    <table class="data-table">
+      <thead><tr><th>Term</th><th class="num">LOO miss before → after</th><th class="num">Walk-forward miss before → after</th><th>Decision</th></tr></thead>
+      <tbody id="ablation-table-body"></tbody>
+    </table>
+
+    <h3>3 · Launch odds: validated leave-one-out</h3>
+    <p id="odds-summary">—</p>
+
+    <h3>4 · Intervals: stated with their measured coverage</h3>
+    <p id="interval-summary">—</p>
+  </section>
+
+  <section class="panel ledger" id="ledger" aria-label="Full snapshot ledger">
+    <h2>The full ledger — all <span id="ledger-total">758</span> protocols accounted for</h2>
+    <p class="muted">The board above is only part of the snapshot. Every protocol that is not ranked sits in exactly one lane below, with the reason it is not ranked — nothing is silently dropped.</p>
+    <table class="data-table">
+      <thead><tr><th>Lane</th><th class="num">Protocols</th></tr></thead>
+      <tbody id="ledger-table-body"></tbody>
+    </table>
+    <h3>Exclusion reasons (no-token protocols that can never be a launch)</h3>
+    <ul class="plain-list" id="exclusion-list"></ul>
   </section>
 
   <section class="panel methodology" aria-label="Methodology">
@@ -127,43 +188,34 @@
     <h3>Formula</h3>
     <p class="mono formula" id="method-formula">—</p>
 
-    <h3>What each multiplier means</h3>
-    <dl class="mult-list">
-      <dt>Size multiple</dt>
-      <dd id="desc-size">—</dd>
-      <dt>Category multiple</dt>
-      <dd id="desc-category">—</dd>
-      <dt>Growth multiplier</dt>
-      <dd id="desc-growth">—</dd>
-      <dt>Maturity multiplier</dt>
-      <dd id="desc-maturity">—</dd>
-      <dt>Chain multiplier</dt>
-      <dd id="desc-chain">—</dd>
-    </dl>
+    <h3>The size curve</h3>
+    <p id="desc-curve">—</p>
 
-    <h3>Fitted category multiples</h3>
-    <p class="muted">Median market-cap / TVL of same-category protocols whose token already trades (at least 3 peers with a market cap, otherwise the global median), clamped to [0.30, 1.50]. Global median: <span class="mono" id="cat-global">—</span> · Peers with a market cap: <span class="mono" id="cat-peers">—</span></p>
-    <table class="cat-table">
-      <thead><tr><th>Category</th><th class="num">Fitted multiple</th></tr></thead>
-      <tbody id="cat-table-body"></tbody>
-    </table>
+    <h3>Admitted terms</h3>
+    <p id="desc-terms">—</p>
+
+    <h3>Launch odds</h3>
+    <p id="desc-odds">—</p>
+
+    <h3>Farm verdicts</h3>
+    <p id="desc-farm">—</p>
 
     <h3>How a protocol is judged to have a token</h3>
-    <p>A protocol counts as already having a token if <strong>any</strong> of these is present in the snapshot: a <span class="mono">gecko_id</span>, a <span class="mono">cmcId</span>, a market cap (<span class="mono">mcap</span> &gt; 0), or a recorded <span class="mono">symbol</span>. As a cross-check on that token-status test only, a short list of well-known tokenised protocols catches famous cases whose snapshot token fields are blank. The list is never an input to valuation: every implied value on this board comes from the formula above, applied to the snapshot's own figures. A missing token record is recorded as such — it is not proof of a future launch.</p>
+    <p>A protocol counts as already having a token if <strong>any</strong> of these is present in the snapshot: a <span class="mono">gecko_id</span>, a <span class="mono">cmcId</span>, a market cap (<span class="mono">mcap</span> &gt; 0), or a recorded <span class="mono">symbol</span>. As a cross-check on that token-status test only, a short list of well-known tokenised protocols catches famous cases whose snapshot token fields are blank. The list is never an input to valuation: every value on this board comes from the fitted curve and the fitted odds, applied to the snapshot's own figures. A missing token record is recorded as such — it is not proof of a future launch.</p>
 
     <h3>Exclusion rules</h3>
     <ul>
       <li>Categories that can never be a token launch are excluded before ranking: CEX, Chain, Bridge (including Canonical Bridge and Cross Chain Bridge), Liquid Staking, Liquid Restaking, Restaking, Restaked BTC, Staking Pool, Stablecoin Wrapper, Anchor BTC and Decentralized BTC.</li>
       <li>Protocol names matching wrapped / staked / staking / bridge / LST / LRT patterns (for example WETH, WBTC) are excluded — they are wrapped, staked or bridged forms of tokens that already trade.</li>
-      <li>Only protocols with TVL of at least $5,000,000 are ranked.</li>
+      <li>Only protocols with TVL of at least $5,000,000 are ranked. The snapshot's own 40-protocol watchlist is always ranked, as the competition requires.</li>
     </ul>
 
     <h3>Data source</h3>
-    <p>DefiLlama public API (api.llama.fi/protocols), TVL ≥ $5,000,000. Snapshot date: <span class="mono" id="method-snapshot-date">—</span>. Every figure on this page is computed from that snapshot by the model above — nothing is fetched, updated live, or taken from a hand-picked list. Implied values are model estimates, not predictions and not financial advice.</p>
+    <p>DefiLlama public API (api.llama.fi/protocols), TVL ≥ $5,000,000. Snapshot date: <span class="mono" id="method-snapshot-date">—</span>. Every figure on this page is computed from that snapshot by the model above — nothing is fetched, updated live, or taken from a hand-picked list. Values are model estimates, not predictions and not financial advice.</p>
   </section>
 
   <footer class="muted footer">
-    Token Launch Radar · competition token-radar-01 · All data is local (data.js) — no network requests, no external resources.
+    FATHOM · competition token-radar-01 · All data is local (data.js) — no network requests, no external resources.
   </footer>
 </div>
 
