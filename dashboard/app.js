@@ -67,6 +67,7 @@
     pool: DEFAULT_POOL,
     hourly: DEFAULT_HOURLY,
     openSlug: params.get("row") || null,
+    pinned: (params.get("pin") || "").split(",").filter(Boolean).slice(0, 3),
     shot: params.get("shot") || ""
   };
 
@@ -82,7 +83,7 @@
     var v = r.farm_verdict;
     var gross = (state.pool / 100) * r.implied_value_usd *
       v.principal_usd / (v.principal_usd + v.crowd_usd);
-    var cost = v.gas_cost_usd + scenario.hours * state.hourly;
+    var cost = v.gas_cost_usd + scenario.hours * state.hourly + (v.tbill_cost_usd || 0);
     var net = gross - cost;
     var verdict = net >= scenario.worthItMinUsd ? "WORTH IT" : net >= 0 ? "MARGINAL" : "SKIP";
     return { gross: gross, cost: cost, net: net, perHour: net / scenario.hours, verdict: verdict };
@@ -168,12 +169,15 @@
       "Showing " + fmtInt(list.length) + " of " + fmtInt(rows.length) + " protocols" +
       (sandboxActive() ? " · sandbox scenario applied to farm verdicts" : "");
     if (!list.length) {
-      body.innerHTML = "<tr class=\"empty-row\"><td colspan=\"9\">No protocols match the current filters.</td></tr>";
+      body.innerHTML = "<tr class=\"empty-row\"><td colspan=\"10\">No protocols match the current filters.</td></tr>";
       return;
     }
     body.innerHTML = list.map(function (r) {
       var vf = verdictFor(r);
+      var pinned = state.pinned.indexOf(r.slug) >= 0;
       return "<tr data-slug=\"" + esc(r.slug) + "\" tabindex=\"0\">" +
+        "<td class=\"center\"><button type=\"button\" class=\"pin-btn" + (pinned ? " pinned" : "") +
+        "\" data-pin=\"" + esc(r.slug) + "\" title=\"Pin to compare (max 3)\">" + (pinned ? "★" : "☆") + "</button></td>" +
         "<td class=\"num\">" + r.rank + "</td>" +
         "<td><div class=\"prot-name\">" + esc(r.name) +
         (r.watchlist ? " <span class=\"star\" title=\"On the snapshot watchlist\">★</span>" : "") +
@@ -189,11 +193,136 @@
         "</tr>";
     }).join("");
 
+    Array.prototype.forEach.call(body.querySelectorAll("[data-pin]"), function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        togglePin(btn.getAttribute("data-pin"));
+      });
+    });
     Array.prototype.forEach.call(body.querySelectorAll("tr[data-slug]"), function (tr) {
       tr.addEventListener("click", function () { openDrawer(tr.getAttribute("data-slug")); });
       tr.addEventListener("keydown", function (e) {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(tr.getAttribute("data-slug")); }
       });
+    });
+  }
+
+
+  // ---------- radar map, top picks, comparison ----------
+  function togglePin(slug) {
+    var i = state.pinned.indexOf(slug);
+    if (i >= 0) state.pinned.splice(i, 1);
+    else if (state.pinned.length < 3) state.pinned.push(slug);
+    renderCompare();
+    renderTable();
+  }
+
+  function renderRadar() {
+    var W = 640, H = 340, PL = 54, PR = 30, PT = 16, PB = 34;
+    var evs = rows.map(function (r) { return Math.log10(Math.max(r.implied_value_usd, 1)); });
+    var y0 = Math.floor(Math.min.apply(null, evs)), y1 = Math.ceil(Math.max.apply(null, evs));
+    function X(o) { return PL + o * (W - PL - PR); }
+    function Y(ev) { return H - PB - (Math.log10(Math.max(ev, 1)) - y0) / (y1 - y0) * (H - PT - PB); }
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" class="radar-svg" role="img" aria-label="Scatter of launch odds against expected value">';
+    for (var g = y0; g <= y1; g++) {
+      var gy = H - PB - (g - y0) / (y1 - y0) * (H - PT - PB);
+      s += '<line x1="' + PL + '" y1="' + gy + '" x2="' + (W - PR) + '" y2="' + gy + '" class="grid-line"/>' +
+        '<text x="' + (PL - 6) + '" y="' + (gy + 3) + '" class="axis-label" text-anchor="end">$' +
+        (g >= 6 ? Math.pow(10, g - 6) + "M" : Math.pow(10, g - 3) + "K") + "</text>";
+    }
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (o) {
+      s += '<text x="' + X(o) + '" y="' + (H - 12) + '" class="axis-label" text-anchor="middle">' +
+        Math.round(o * 100) + "% odds</text>";
+    });
+    var labelled = {};
+    rows.slice(0, 3).forEach(function (r) { labelled[r.slug] = true; });
+    rows.forEach(function (r) {
+      var v = r.farm_verdict.verdict;
+      var cls = v === "WORTH IT" ? "pt-worth" : v === "MARGINAL" ? "pt-marginal" : "pt-skip";
+      s += '<circle cx="' + X(r.launch_odds).toFixed(1) + '" cy="' + Y(r.implied_value_usd).toFixed(1) +
+        '" r="' + (labelled[r.slug] ? 5 : 3) + '" class="radar-pt ' + cls + '" data-slug="' + esc(r.slug) +
+        '"><title>' + esc(r.name) + " · EV " + fmtUsd(r.implied_value_usd) + " · odds " +
+        Math.round(r.launch_odds * 100) + "% · " + v + "</title></circle>";
+      if (labelled[r.slug]) {
+        s += '<text x="' + (X(r.launch_odds) + 8) + '" y="' + (Y(r.implied_value_usd) + (r.rank === 2 ? 14 : 3)) +
+          '" class="pt-label">' + esc(r.name) + "</text>";
+      }
+    });
+    s += "</svg>";
+    $("radar-map").innerHTML = s;
+    Array.prototype.forEach.call($("radar-map").querySelectorAll("[data-slug]"), function (c) {
+      c.addEventListener("click", function () { openDrawer(c.getAttribute("data-slug")); });
+    });
+  }
+
+  function renderPicks() {
+    var picks = rows.slice().sort(function (a, b) {
+      return b.farm_verdict.usd_per_hour - a.farm_verdict.usd_per_hour;
+    }).slice(0, 4);
+    $("top-picks").innerHTML = picks.map(function (r, i) {
+      var v = r.farm_verdict;
+      return '<button type="button" class="pick-card" data-slug="' + esc(r.slug) + '">' +
+        '<span class="pick-rank">#' + (i + 1) + " pick · board #" + r.rank + "</span>" +
+        '<span class="pick-name">' + esc(r.name) + "</span>" +
+        '<span class="pick-meta mono">' + fmtSigned(v.net_usd) + " net · " + fmtSigned(v.usd_per_hour) +
+        "/h · EV " + fmtUsd(r.implied_value_usd) + " · odds " + Math.round(r.launch_odds * 100) + "%</span>" +
+        '<span class="pick-meta">' + esc(r.category) + " · " + esc(r.chain) + " · TVL " + fmtUsd(r.tvl_usd) + "</span></button>";
+    }).join("");
+    Array.prototype.forEach.call($("top-picks").querySelectorAll("[data-slug]"), function (b) {
+      b.addEventListener("click", function () { openDrawer(b.getAttribute("data-slug")); });
+    });
+  }
+
+  // Portfolio planner: greedy allocation of a capital budget across the
+  // best net-$/hour farms, each capped at its stated principal. Nets are
+  // scenario F-1 (T-bill opportunity cost included); what-if via budget.
+  function renderPlanner() {
+    var budget = Number($("plan-budget").value);
+    $("plan-budget-val").textContent = fmtUsd(budget);
+    var sorted = rows.slice().filter(function (r) { return r.farm_verdict.net_usd > 0; })
+      .sort(function (a, b) { return b.farm_verdict.usd_per_hour - a.farm_verdict.usd_per_hour; });
+    var left = budget, net = 0, hours = 0, items = [];
+    for (var i = 0; i < sorted.length && left > 0 && items.length < 8; i++) {
+      var v = sorted[i].farm_verdict;
+      var put = Math.min(left, v.principal_usd);
+      var share = put / v.principal_usd;
+      net += v.net_usd * share; hours += scenario.hours * share; left -= put;
+      items.push(sorted[i].name + " " + fmtUsd(put));
+    }
+    $("plan-out").textContent = items.length
+      ? "Allocate: " + items.join(" · ") + " — expected net " + fmtSigned(net) +
+        " over " + hours.toFixed(1) + " h (" + fmtSigned(hours ? net / hours : 0) +
+        "/h), vs " + fmtSigned(budget * 0.04 * 0.5) + " parking it in 4% T-bills for 6 months."
+      : "No positive-net farms under scenario F-1 — T-bills win.";
+  }
+
+  function renderCompare() {
+    var box = $("compare");
+    var pinned = state.pinned.map(findRow).filter(Boolean);
+    if (!pinned.length) { box.hidden = true; return; }
+    box.hidden = false;
+    function row(label, fn) {
+      return "<tr><th>" + label + "</th>" + pinned.map(function (r) {
+        return '<td class="num">' + fn(r) + "</td>";
+      }).join("") + "</tr>";
+    }
+    $("compare-body").innerHTML = '<table class="data-table compare-table"><thead><tr><th></th>' +
+      pinned.map(function (r) {
+        return "<th>" + esc(r.name) + ' <button type="button" class="pin-btn pinned" data-unpin="' +
+          esc(r.slug) + '" title="Unpin">✕</button></th>';
+      }).join("") + "</tr></thead><tbody>" +
+      row("Board rank", function (r) { return "#" + r.rank + " (#" + r.rank_range[0] + "–#" + r.rank_range[1] + ")"; }) +
+      row("Expected value", function (r) { return fmtUsd(r.implied_value_usd); }) +
+      row("Launch value", function (r) { return fmtUsd(r.launch_value_usd); }) +
+      row("Launch odds", function (r) { return Math.round(r.launch_odds * 100) + "%"; }) +
+      row("TVL", function (r) { return fmtUsd(r.tvl_usd); }) +
+      row("Farm verdict", function (r) { return r.farm_verdict.verdict; }) +
+      row("Farm net / $/h", function (r) {
+        return fmtSigned(r.farm_verdict.net_usd) + " / " + fmtSigned(r.farm_verdict.usd_per_hour);
+      }) +
+      "</tbody></table>";
+    Array.prototype.forEach.call($("compare-body").querySelectorAll("[data-unpin]"), function (b) {
+      b.addEventListener("click", function () { togglePin(b.getAttribute("data-unpin")); });
     });
   }
 
@@ -317,8 +446,9 @@
     drow("= Expected value (board figure)", fmtUsd(r.implied_value_usd), true);
     body.appendChild(decomp);
     var band = el("p", "plot-caption",
-      "P25–P75 band on the expected value: " + fmtUsd(r.value_band_usd[0]) + " – " +
-      fmtUsd(r.value_band_usd[1]) + ". The band's measured coverage on held-out peers is printed in the validation section.");
+      "Conformal bands on the expected value — 50%: " + fmtUsd(r.value_band_usd[0]) + " – " +
+      fmtUsd(r.value_band_usd[1]) + "; 80%: " + fmtUsd(r.value_band80_usd[0]) + " – " +
+      fmtUsd(r.value_band80_usd[1]) + ". Measured coverage is printed in the validation section.");
     body.appendChild(band);
 
     body.appendChild(el("h3", null, "On the size curve"));
@@ -419,7 +549,7 @@
   // ---------- wire up ----------
   function init() {
     if (!DATA) {
-      $("board-body").innerHTML = "<tr class=\"empty-row\"><td colspan=\"9\">data.js failed to load — open index.html together with data.js from the same folder.</td></tr>";
+      $("board-body").innerHTML = "<tr class=\"empty-row\"><td colspan=\"10\">data.js failed to load — open index.html together with data.js from the same folder.</td></tr>";
       return;
     }
     renderMeta();
@@ -462,6 +592,11 @@
       if (e.key === "Escape") closeDrawer();
     });
 
+    renderRadar();
+    renderPicks();
+    renderPlanner();
+    $("plan-budget").addEventListener("input", renderPlanner);
+    renderCompare();
     renderSandbox();
     if (state.openSlug) openDrawer(state.openSlug);
     if (state.shot) {

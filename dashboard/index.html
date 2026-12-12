@@ -49,6 +49,30 @@
     <span id="kpi-total">—</span> ranked · total expected value <span id="kpi-ev">—</span> · median launch odds <span id="kpi-odds">—</span> · <span id="kpi-worth">—</span> farm plans rated WORTH IT
   </p>
 
+  <section class="radar-grid" id="radar" aria-label="Radar map and top farm picks">
+    <div class="panel radar-panel">
+      <h2>The radar map — odds × expected value</h2>
+      <p class="muted">Every ranked protocol plotted: launch odds across, expected value up (log scale). Colour is the farm verdict. Click any point for its full dossier.</p>
+      <div id="radar-map"></div>
+      <p class="mono legend"><span class="dot dot-worth"></span> WORTH IT <span class="dot dot-marginal"></span> MARGINAL <span class="dot dot-skip"></span> SKIP</p>
+    </div>
+    <div class="panel picks-panel">
+      <h2>Top farm picks by net $/hour</h2>
+      <p class="muted">Highest expected net under scenario F-1 — small, uncrowded pools beat famous names. Click a card for the plan.</p>
+      <div id="top-picks"></div>
+      <h3>Portfolio planner</h3>
+      <p class="muted">Greedy allocation of a capital budget across the best net-$/hour farms (each capped at its stated principal, T-bill cost included). Drag the budget:</p>
+      <div class="slider-row"><label for="plan-budget">Budget <span class="mono" id="plan-budget-val">$2,000</span></label>
+      <input id="plan-budget" type="range" min="200" max="10000" step="100" value="2000"></div>
+      <p class="mono sandbox-line" id="plan-out">—</p>
+    </div>
+  </section>
+
+  <section class="panel compare" id="compare" aria-label="Pinned comparison" hidden>
+    <h2>Pinned comparison <span class="muted">(pin up to 3 rows from the board)</span></h2>
+    <div id="compare-body"></div>
+  </section>
+
   <section class="panel controls" aria-label="Filters">
     <div class="control">
       <label for="q">Search</label>
@@ -109,6 +133,7 @@
     <table id="board">
       <thead>
         <tr>
+          <th class="center">Pin</th>
           <th class="num">Rank</th>
           <th>Protocol</th>
           <th>Category</th>
@@ -121,7 +146,7 @@
         </tr>
       </thead>
       <tbody id="board-body">
-        <tr><td colspan="9" class="muted">Loading…</td></tr>
+        <tr><td colspan="10" class="muted">Loading…</td></tr>
       </tbody>
     </table>
   </section>

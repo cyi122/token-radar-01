@@ -283,3 +283,25 @@ input[type="range"] { accent-color: var(--accent); width: 210px; }
   .brand-row { flex-direction: column; }
   .hero-meta { text-align: left; }
 }
+
+/* v5: radar map, top picks, pin-to-compare */
+.radar-grid{display:grid;grid-template-columns:1.6fr 1fr;gap:14px;margin:14px 0}
+@media(max-width:900px){.radar-grid{grid-template-columns:1fr}}
+.radar-svg{width:100%;height:auto;display:block}
+.grid-line{stroke:rgba(255,255,255,.08);stroke-width:1}
+.axis-label{fill:#8fb8ad;font-size:11px;font-family:ui-monospace,monospace}
+.radar-pt{cursor:pointer;opacity:.85}
+.radar-pt:hover{opacity:1;stroke:#fff;stroke-width:1.5}
+.pt-worth{fill:#2ee6a8}.pt-marginal{fill:#f5c451}.pt-skip{fill:#5b7a72}
+.pt-label{fill:#e8fff6;font-size:12px;font-weight:600}
+.legend .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 10px}
+.dot-worth{background:#2ee6a8}.dot-marginal{background:#f5c451}.dot-skip{background:#5b7a72}
+.pick-card{display:block;width:100%;text-align:left;background:rgba(46,230,168,.06);border:1px solid rgba(46,230,168,.25);border-radius:10px;padding:10px 12px;margin:8px 0;cursor:pointer;color:inherit}
+.pick-card:hover{border-color:#2ee6a8}
+.pick-rank{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#2ee6a8}
+.pick-name{display:block;font-size:17px;font-weight:700;margin:2px 0}
+.pick-meta{display:block;font-size:12.5px;opacity:.85}
+.pin-btn{background:none;border:none;color:#8fb8ad;cursor:pointer;font-size:15px;padding:2px 4px}
+.pin-btn.pinned{color:#f5c451}
+.compare{margin:14px 0}
+.compare-table th:first-child{text-align:left}

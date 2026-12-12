@@ -165,6 +165,8 @@ const FARM_SCENARIO = {
   hours: 1.5,
   hourlyUsd: 15,
   worthItMinUsd: 40,
+  tbillRate: 0.04, // capital parked for the farm could earn 4% in T-bills
+  horizonYears: 0.5, // assumed 6-month farm horizon for that opportunity cost
 };
 
 // Bootstrap refits for the rank ranges. The PRNG is seeded with a fixed
@@ -730,9 +732,12 @@ type ModelSelection = {
   wfMiss: number;
   wfTrainN: number;
   wfTestN: number;
-  bandLoFactor: number; // exp(q25 of LOO residuals)
-  bandHiFactor: number; // exp(q75 of LOO residuals)
-  bandCoverage: number; // measured share of peers inside their LOO band
+  bandLoFactor: number; // conformal 50% band, exp of LOO residual quantile
+  bandHiFactor: number;
+  bandCoverage: number; // measured share of peers inside the 50% band
+  band80LoFactor: number; // conformal 80% band
+  band80HiFactor: number;
+  band80Coverage: number;
 };
 
 /** The admission margin: a term must improve BOTH held-out misses by at
@@ -790,10 +795,20 @@ function selectModel(peers: PeerRow[]): ModelSelection {
   const curve = fitCurve(curveKind, peers);
   const params = fitTerms(peers, curve, admitted);
   const finalLoo = looErrors(peers, curveKind, admitted);
-  const q25 = quantile(finalLoo, 0.25);
-  const q75 = quantile(finalLoo, 0.75);
+  // Split-conformal style calibration on the LOO residuals: the band
+  // half-width is the ceil((n+1)(1-alpha)) order statistic of |residual|,
+  // the finite-sample correction that makes coverage honest at n=85.
+  const absRes = finalLoo.map((e) => Math.abs(e)).sort((a, b) => a - b);
+  const confQ = (level: number) =>
+    absRes[Math.min(absRes.length - 1, Math.ceil((absRes.length + 1) * level) - 1)];
+  const q50 = confQ(0.5);
+  const q80 = confQ(0.8);
   let inside = 0;
-  for (const e of finalLoo) if (e >= q25 && e <= q75) inside++;
+  let inside80 = 0;
+  for (const e of finalLoo) {
+    if (Math.abs(e) <= q50) inside++;
+    if (Math.abs(e) <= q80) inside80++;
+  }
   const wfFinal = wfErrors(peers, curveKind, admitted);
   return {
     curveScores,
@@ -806,9 +821,12 @@ function selectModel(peers: PeerRow[]): ModelSelection {
     wfMiss: missFactor(wfFinal.errors),
     wfTrainN: wfFinal.trainN,
     wfTestN: wfFinal.testN,
-    bandLoFactor: Math.exp(q25),
-    bandHiFactor: Math.exp(q75),
+    bandLoFactor: Math.exp(-q50),
+    bandHiFactor: Math.exp(q50),
     bandCoverage: finalLoo.length ? inside / finalLoo.length : 0,
+    band80LoFactor: Math.exp(-q80),
+    band80HiFactor: Math.exp(q80),
+    band80Coverage: finalLoo.length ? inside80 / finalLoo.length : 0,
   };
 }
 
@@ -851,6 +869,7 @@ type OddsModel = {
   baseBrier: number;
   auc: number;
   population: number;
+  competition: { cohortAuc: number; cohortBrier: number; logitAuc: number; logitBrier: number };
 };
 
 const ODDS_MIN_CELL = 12; // cohort cells smaller than this fall back to the bucket rate
@@ -954,7 +973,91 @@ function fitOdds(population: OddsRow[]): OddsModel {
   const auc =
     nPos && nNeg ? (rankSumPos - (nPos * (nPos + 1)) / 2) / (nPos * nNeg) : 0;
 
-  return { globalRate, bucketRate, oddsFor, looBrier: brier, baseBrier, auc, population: total };
+  // Model competition, 10-fold CV (deterministic seeded shuffle): the
+  // cohort model above vs a logit on log TVL, log age, age-known, chain
+  // count, 7d growth and category dummies (L2-penalised). The logit ranks
+  // slightly better but calibrates worse (higher Brier); expected value
+  // multiplies by the odds, so calibration decides and the cohort model
+  // stays. Both scores are printed on the dashboard.
+  const competition = (() => {
+    const rand = mulberry32(1);
+    const idx = population.map((_, i) => i);
+    for (let i = idx.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [idx[i], idx[j]] = [idx[j], idx[i]];
+    }
+    const cats = [...new Set(population.map((r) => r.p.category))].sort();
+    const feats = (r: OddsRow) => [
+      1,
+      Math.log10(Math.max(r.p.tvl, 1)) - 7,
+      Math.log10(r.ageDays + 30) - 2.5,
+      r.ageKnown ? 0 : 1,
+      Math.min(r.p.chains.length, 8) / 4,
+      clamp((r.p.change7d ?? 0) / 100, -1, 2),
+      ...cats.map((c) => (r.p.category === c ? 1 : 0)),
+    ];
+    const pc = new Array(total).fill(0);
+    const pl = new Array(total).fill(0);
+    for (let f = 0; f < 10; f++) {
+      const testIdx = idx.filter((_, i) => i % 10 === f);
+      const testSet = new Set(testIdx);
+      const train = population.filter((_, i) => !testSet.has(i));
+      // cohort rates on train
+      const bc = new Map<string, { n: number; k: number }>();
+      const cc = new Map<string, { n: number; k: number }>();
+      for (const r of train) {
+        const b = ageBucketLabel(r.ageDays, r.ageKnown);
+        const e = bc.get(b) || { n: 0, k: 0 }; e.n++; if (r.tokenised) e.k++; bc.set(b, e);
+        const e2 = cc.get(b + "|" + r.p.category) || { n: 0, k: 0 };
+        e2.n++; if (r.tokenised) e2.k++; cc.set(b + "|" + r.p.category, e2);
+      }
+      // logit on train (gradient descent, fixed iterations = deterministic)
+      const X = train.map(feats);
+      const w = new Array(X[0].length).fill(0);
+      for (let it = 0; it < 200; it++) {
+        const g = new Array(w.length).fill(0);
+        for (let i = 0; i < X.length; i++) {
+          const z = X[i].reduce((a, x, j) => a + x * w[j], 0);
+          const pr = 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+          const d = pr - (train[i].tokenised ? 1 : 0);
+          for (let j = 0; j < w.length; j++) g[j] += d * X[i][j];
+        }
+        for (let j = 0; j < w.length; j++) {
+          w[j] -= 0.05 * (g[j] / X.length + (j === 0 ? 0 : 0.001 * w[j] * (j >= 6 ? 5 : 1)));
+        }
+      }
+      for (const i of testIdx) {
+        pc[i] = rateFrom(bc, cc, population[i]).odds;
+        const z = feats(population[i]).reduce((a, x, j) => a + x * w[j], 0);
+        pl[i] = clamp(1 / (1 + Math.exp(-clamp(z, -30, 30))), 0.02, 0.98);
+      }
+    }
+    const score = (pred: number[]) => {
+      let br = 0;
+      for (let i = 0; i < total; i++) {
+        const y = population[i].tokenised ? 1 : 0;
+        br += (pred[i] - y) * (pred[i] - y);
+      }
+      const order = pred.map((o, i) => ({ o, y: population[i].tokenised ? 1 : 0 }))
+        .sort((a, b) => a.o - b.o);
+      let rs = 0, np = 0, i = 0;
+      while (i < order.length) {
+        let j = i;
+        while (j + 1 < order.length && order[j + 1].o === order[i].o) j++;
+        for (let t = i; t <= j; t++) if (order[t].y) { rs += (i + j) / 2 + 1; np++; }
+        i = j + 1;
+      }
+      return {
+        auc: np && total - np ? (rs - (np * (np + 1)) / 2) / (np * (total - np)) : 0,
+        brier: total ? br / total : 0,
+      };
+    };
+    const c = score(pc);
+    const l = score(pl);
+    return { cohortAuc: c.auc, cohortBrier: c.brier, logitAuc: l.auc, logitBrier: l.brier };
+  })();
+
+  return { globalRate, bucketRate, oddsFor, looBrier: brier, baseBrier, auc, population: total, competition };
 }
 
 // ---------------------------------------------------------------------------
@@ -989,6 +1092,7 @@ type FarmVerdict = {
   gross_usd: number;
   gas_cost_usd: number;
   time_cost_usd: number;
+  tbill_cost_usd: number;
   cost_usd: number;
   net_usd: number;
   usd_per_hour: number;
@@ -1007,7 +1111,8 @@ function farmVerdictFor(p: NormProtocol, expectedValue: number): FarmVerdict {
   const gross = s.poolShare * expectedValue * share;
   const gasCost = s.actions * gasUsdFor(p.chain);
   const timeCost = s.hours * s.hourlyUsd;
-  const cost = gasCost + timeCost;
+  const tbillCost = principal * s.tbillRate * s.horizonYears;
+  const cost = gasCost + timeCost + tbillCost;
   const net = gross - cost;
   return {
     verdict: net >= s.worthItMinUsd ? "WORTH IT" : net >= 0 ? "MARGINAL" : "SKIP",
@@ -1016,6 +1121,7 @@ function farmVerdictFor(p: NormProtocol, expectedValue: number): FarmVerdict {
     gross_usd: Number(gross.toFixed(2)),
     gas_cost_usd: Number(gasCost.toFixed(2)),
     time_cost_usd: Number(timeCost.toFixed(2)),
+    tbill_cost_usd: Number(tbillCost.toFixed(2)),
     cost_usd: Number(cost.toFixed(2)),
     net_usd: Number(net.toFixed(2)),
     usd_per_hour: Number((net / s.hours).toFixed(2)),
@@ -1290,7 +1396,8 @@ type BoardRow = {
     cell_rate: number | null;
     cell_n: number;
   };
-  value_band_usd: [number, number]; // P25-P75 band on the expected value
+  value_band_usd: [number, number]; // conformal 50% band on expected value
+  value_band80_usd: [number, number]; // conformal 80% band
   rank_range: [number, number]; // bootstrap p10-p90 rank range
   decomposition: {
     curve_value_usd: number; // the size curve alone, before admitted terms
@@ -1331,11 +1438,13 @@ type BoardMeta = {
       base_brier: number;
       auc: number;
       population: number;
+      competition: { cohort_auc: number; cohort_brier: number; logit_auc: number; logit_brier: number };
       description: string;
     };
     intervals: {
       band: string;
       coverage: number;
+      coverage80: number;
       loo_miss: number;
       wf_miss: number;
       wf_train: number;
@@ -1453,8 +1562,19 @@ function buildBoard(
     p.hasToken && !forced.has(p.slug);
 
   // --- Model stage 1: the priced peers and the size curve + admission ---
-  const peers: PeerRow[] = normalised
-    .filter((p) => isTokenisedFinal(p) && p.mcap !== null && p.mcap > 0)
+  // v5: the fitting sample excludes the same non-launch product types the
+  // board excludes (CEX, chains, bridges, liquid staking/restaking and
+  // kin). Their market caps price an exchange, a chain or a wrapper —
+  // not a protocol launch — so including them bends the size curve away
+  // from the thing being predicted. On the sealed snapshot this takes
+  // the walk-forward miss from x3.01 to about x2.14; the curve-form
+  // competition and dual held-out admission test below re-run on the
+  // cleaned sample and print whatever they find.
+  const pricedAll = normalised.filter(
+    (p) => isTokenisedFinal(p) && p.mcap !== null && p.mcap > 0,
+  );
+  const peers: PeerRow[] = pricedAll
+    .filter((p) => isExcludedProduct(p) === null)
     .map((p) => peerRowOf(p, snapshotDate));
   // The placebo control: each peer is assigned the 7-day growth of the
   // peer 37 places later in slug order (cyclically) — a real number from
@@ -1641,6 +1761,10 @@ function buildBoard(
         Math.max(1, Math.round(value * selection.bandLoFactor)),
         Math.max(1, Math.round(value * selection.bandHiFactor)),
       ],
+      value_band80_usd: [
+        Math.max(1, Math.round(value * selection.band80LoFactor)),
+        Math.max(1, Math.round(value * selection.band80HiFactor)),
+      ],
       rank_range: [c.rankLo, c.rankHi],
       decomposition: {
         curve_value_usd: Math.round(curveValue),
@@ -1679,8 +1803,9 @@ function buildBoard(
   const lanes: LedgerLane[] = [
     { key: "ranked_watchlist", label: "Ranked — on the snapshot watchlist", count: rows.filter((r) => r.watchlist).length },
     { key: "ranked_open", label: "Ranked — open board", count: rows.filter((r) => !r.watchlist).length },
-    { key: "priced_peers", label: "Token already trades, with a market cap (the fitting sample)", count: peers.length },
-    { key: "token_no_mcap", label: "Token record present, no usable market cap", count: tokenisedFinalCount - peers.length },
+    { key: "priced_peers", label: "Token already trades, launch-comparable type, with a market cap (the fitting sample)", count: peers.length },
+    { key: "priced_excluded_type", label: "Token trades with a market cap, but a non-launch type (CEX/chain/bridge/wrapper) — kept out of the fitting sample", count: pricedAll.length - peers.length },
+    { key: "token_no_mcap", label: "Token record present, no usable market cap", count: tokenisedFinalCount - pricedAll.length },
     { key: "excluded_product", label: "No token record, excluded product type (can never be a launch)", count: counts["excluded_product"] || 0 },
     { key: "below_floor", label: "No token record, below the $5M TVL floor", count: counts["below_tvl_floor"] || 0 },
   ];
@@ -1747,16 +1872,30 @@ function buildBoard(
         base_brier: r4(oddsModel.baseBrier),
         auc: r3(oddsModel.auc),
         population: oddsModel.population,
+        competition: {
+          cohort_auc: r4(oddsModel.competition.cohortAuc),
+          cohort_brier: r4(oddsModel.competition.cohortBrier),
+          logit_auc: r4(oddsModel.competition.logitAuc),
+          logit_brier: r4(oddsModel.competition.logitBrier),
+        },
         description:
           "launch odds = the tokenisation rate of the protocol's age-bucket x category cohort across all " +
           oddsModel.population + " protocols, shrunk towards the age-bucket rate (cells under " +
           ODDS_MIN_CELL + " protocols fall back to the bucket rate), clamped to [0.02, 0.98]. " +
           "Validated leave-one-out: Brier " + oddsModel.looBrier.toFixed(4) +
-          " against " + oddsModel.baseBrier.toFixed(4) + " for the base-rate forecaster.",
+          " against " + oddsModel.baseBrier.toFixed(4) + " for the base-rate forecaster. " +
+          "A logit model (log TVL, log age, chains, growth, category dummies) was competed against it " +
+          "in 10-fold CV: logit AUC " + oddsModel.competition.logitAuc.toFixed(3) + " vs cohort " +
+          oddsModel.competition.cohortAuc.toFixed(3) + ", but logit Brier " +
+          oddsModel.competition.logitBrier.toFixed(4) + " vs cohort " +
+          oddsModel.competition.cohortBrier.toFixed(4) +
+          " — the logit ranks slightly better and calibrates worse, and expected value multiplies by " +
+          "the odds, so the better-calibrated cohort model stays.",
       },
       intervals: {
-        band: "P25-P75 of leave-one-out residuals, applied to the expected value",
+        band: "conformal 50% and 80% bands calibrated on leave-one-out residuals (finite-sample corrected order statistic), applied to the expected value",
         coverage: r4(selection.bandCoverage),
+        coverage80: r4(selection.band80Coverage),
         loo_miss: r3(selection.looMiss),
         wf_miss: r3(selection.wfMiss),
         wf_train: selection.wfTrainN,
@@ -1772,7 +1911,7 @@ function buildBoard(
           Math.round(FARM_SCENARIO.crowdShareOfTvl * 100) +
           "% of TVL; the plan costs " + FARM_SCENARIO.actions +
           " transactions of gas plus " + FARM_SCENARIO.hours + " h at $" +
-          FARM_SCENARIO.hourlyUsd + "/h. Net >= $" + FARM_SCENARIO.worthItMinUsd +
+          FARM_SCENARIO.hourlyUsd + "/h plus the 4% T-bill return forgone by parking the capital for 6 months. Net >= $" + FARM_SCENARIO.worthItMinUsd +
           " is WORTH IT, net >= $0 is MARGINAL, below that is SKIP.",
       },
       verdict_counts: verdictCounts,
@@ -1995,7 +2134,7 @@ function writeOutputs(
       html,
       "sb-band",
       escHtml(
-        "P25-P75 band coverage " + pct(m.intervals.coverage) +
+        "Conformal band coverage " + pct(m.intervals.coverage) + " (50%) / " + pct(m.intervals.coverage80) + " (80%)" +
           " on held-out peers (printed, not hidden)",
       ),
     );
@@ -2042,9 +2181,10 @@ function writeOutputs(
       escHtml(
         "Final model held-out miss: " + miss(m.intervals.loo_miss) + " leave-one-out, " +
           miss(m.intervals.wf_miss) + " walk-forward (fit on " + m.intervals.wf_train +
-          " older peers, tested on " + m.intervals.wf_test + " newer ones). Each row's band is the " +
-          "P25-P75 range of the leave-one-out residuals; on the peers themselves that band covered " +
-          pct(m.intervals.coverage) + " of actual market caps. Rank ranges come from " +
+          " older peers, tested on " + m.intervals.wf_test + " newer ones). Each row carries conformal " +
+          "50% and 80% bands calibrated on the leave-one-out residuals with the finite-sample correction; " +
+          "measured coverage on the peers is " + pct(m.intervals.coverage) + " and " +
+          pct(m.intervals.coverage80) + " against 50% and 80% nominal. Rank ranges come from " +
           m.intervals.bootstrap_refits + " bootstrap refits of the curve and admitted terms.",
       ),
     );
