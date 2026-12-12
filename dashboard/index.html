@@ -20,53 +20,16 @@
         <span id="total-rows">—</span> protocols ranked · <span id="watchlist-rows">—</span> on the watchlist
       </p>
     </div>
+    <p class="note hero-note">A decision board, not another ranking: expected value, honest uncertainty, and a farm verdict that can say <strong>SKIP</strong>. Works fully offline.</p>
     <p class="formula mono" id="model-formula">—</p>
-    <p class="note">Every protocol below has no token record in the snapshot. The board ranks them by expected launch value — a launch value fitted from the snapshot's own priced peers, multiplied by the cohort's fitted launch odds. Both halves were validated out of sample before use; the evidence is on this page. Works fully offline.</p>
   </header>
 
-  <p class="integrity mono" id="integrity-line">—</p>
-
-  <section class="scoreboard" aria-label="Validation scoreboard">
-    <div class="panel score">
-      <div class="score-label">Size curve, held-out</div>
-      <div class="score-value" id="sb-curve">—</div>
-    </div>
-    <div class="panel score">
-      <div class="score-label">Launch odds, leave-one-out</div>
-      <div class="score-value" id="sb-odds">—</div>
-    </div>
-    <div class="panel score">
-      <div class="score-label">Value band honesty</div>
-      <div class="score-value" id="sb-band">—</div>
-    </div>
-    <div class="panel score">
-      <div class="score-label">Term admission</div>
-      <div class="score-value" id="sb-terms">—</div>
-    </div>
+  <section class="answer-strip" aria-label="The answer first">
+    <div class="panel answer"><div class="score-label">Highest expected value</div><div class="answer-big" id="ans-top">—</div><div class="muted" id="ans-top-sub">—</div></div>
+    <div class="panel answer"><div class="score-label">Best farm, net $/hour</div><div class="answer-big" id="ans-farm">—</div><div class="muted" id="ans-farm-sub">—</div></div>
+    <div class="panel answer"><div class="score-label">The honest no</div><div class="answer-big" id="ans-skip">—</div><div class="muted" id="ans-skip-sub">—</div></div>
   </section>
 
-  <p class="kpi-line mono">
-    <span id="kpi-total">—</span> ranked · total expected value <span id="kpi-ev">—</span> · median launch odds <span id="kpi-odds">—</span> · <span id="kpi-worth">—</span> farm plans rated WORTH IT
-  </p>
-
-  <section class="radar-grid" id="radar" aria-label="Radar map and top farm picks">
-    <div class="panel radar-panel">
-      <h2>The radar map — odds × expected value</h2>
-      <p class="muted">Every ranked protocol plotted: launch odds across, expected value up (log scale). Colour is the farm verdict. Click any point for its full dossier.</p>
-      <div id="radar-map"></div>
-      <p class="mono legend"><span class="dot dot-worth"></span> WORTH IT <span class="dot dot-marginal"></span> MARGINAL <span class="dot dot-skip"></span> SKIP</p>
-    </div>
-    <div class="panel picks-panel">
-      <h2>Top farm picks by net $/hour</h2>
-      <p class="muted">Highest expected net under scenario F-1 — small, uncrowded pools beat famous names. Click a card for the plan.</p>
-      <div id="top-picks"></div>
-      <h3>Portfolio planner</h3>
-      <p class="muted">Greedy allocation of a capital budget across the best net-$/hour farms (each capped at its stated principal, T-bill cost included). Drag the budget:</p>
-      <div class="slider-row"><label for="plan-budget">Budget <span class="mono" id="plan-budget-val">$2,000</span></label>
-      <input id="plan-budget" type="range" min="200" max="10000" step="100" value="2000"></div>
-      <p class="mono sandbox-line" id="plan-out">—</p>
-    </div>
-  </section>
 
   <section class="panel compare" id="compare" aria-label="Pinned comparison" hidden>
     <h2>Pinned comparison <span class="muted">(pin up to 3 rows from the board)</span></h2>
@@ -151,6 +114,50 @@
     </table>
   </section>
 
+  <p class="integrity mono" id="integrity-line">—</p>
+
+  <section class="scoreboard" aria-label="Validation scoreboard">
+    <div class="panel score">
+      <div class="score-label">Size curve, held-out</div>
+      <div class="score-value" id="sb-curve">—</div>
+    </div>
+    <div class="panel score">
+      <div class="score-label">Launch odds, leave-one-out</div>
+      <div class="score-value" id="sb-odds">—</div>
+    </div>
+    <div class="panel score">
+      <div class="score-label">Value band honesty</div>
+      <div class="score-value" id="sb-band">—</div>
+    </div>
+    <div class="panel score">
+      <div class="score-label">Term admission</div>
+      <div class="score-value" id="sb-terms">—</div>
+    </div>
+  </section>
+
+  <p class="kpi-line mono">
+    <span id="kpi-total">—</span> ranked · total expected value <span id="kpi-ev">—</span> · median launch odds <span id="kpi-odds">—</span> · <span id="kpi-worth">—</span> farm plans rated WORTH IT
+  </p>
+
+  <section class="radar-grid" id="radar" aria-label="Radar map and top farm picks">
+    <div class="panel radar-panel">
+      <h2>The radar map — odds × expected value</h2>
+      <p class="muted">Every ranked protocol plotted: launch odds across, expected value up (log scale). Colour is the farm verdict. Click any point for its full dossier.</p>
+      <div id="radar-map"></div>
+      <p class="mono legend"><span class="dot dot-worth"></span> WORTH IT <span class="dot dot-marginal"></span> MARGINAL <span class="dot dot-skip"></span> SKIP</p>
+    </div>
+    <div class="panel picks-panel">
+      <h2>Top farm picks by net $/hour</h2>
+      <p class="muted">Highest expected net under scenario F-1 — small, uncrowded pools beat famous names. Click a card for the plan.</p>
+      <div id="top-picks"></div>
+      <h3>Portfolio planner</h3>
+      <p class="muted">Greedy allocation of a capital budget across the best net-$/hour farms (each capped at its stated principal, T-bill cost included). Drag the budget:</p>
+      <div class="slider-row"><label for="plan-budget">Budget <span class="mono" id="plan-budget-val">$2,000</span></label>
+      <input id="plan-budget" type="range" min="200" max="10000" step="100" value="2000"></div>
+      <p class="mono sandbox-line" id="plan-out">—</p>
+    </div>
+  </section>
+
   <section class="panel sandbox" aria-label="Farm scenario sandbox">
     <h2>Farm scenario sandbox</h2>
     <p class="muted">The board's verdicts are computed under scenario <span class="mono" id="sandbox-scenario">F-1</span>. Move the two pricing assumptions and every verdict on the board is recomputed live — the gas and capital figures stay as stated. Sandbox numbers do not change board.json.</p>
@@ -176,7 +183,7 @@
     <h2>Model validation — the evidence</h2>
 
     <h3>1 · The size curve: three forms competed, one won</h3>
-    <p class="muted">log(market cap) = a + b × log(TVL), fitted on the snapshot's priced peers. Held-out miss factor: the typical prediction is off by this multiple (lower is better). Walk-forward — fit on the older half of dated peers, test on the newer half — decides; leave-one-out breaks ties.</p>
+    <p class="muted">log(market cap) = a + b × log(TVL), fitted on the snapshot's priced peers. Held-out miss factor: the typical prediction is off by this multiple (lower is better). Walk-forward decides; leave-one-out breaks ties. This table is the curve alone, before admitted terms — the final model miss is in the scoreboard above.</p>
     <table class="data-table">
       <thead><tr><th>Curve form</th><th class="num">Leave-one-out miss</th><th class="num">Walk-forward miss</th></tr></thead>
       <tbody id="curve-table-body"></tbody>

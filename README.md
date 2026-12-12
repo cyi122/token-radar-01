@@ -39,7 +39,7 @@ rejections are printed, not hidden.
   - Term admission: candidate adjustment terms (category, growth,
     maturity, chain count, and a placebo control) are admitted only if
     each improves **both** held-out misses by at least 1%. In this build
-    all five were rejected — the size curve alone survived, and the full
+    one of five candidate terms was admitted (the placebo control was rejected), and the full
     ablation table is baked into the dashboard as evidence.
   - Launch odds: the tokenisation rate of the protocol's age × category
     cohort across all 758 snapshot protocols, with hierarchical shrinkage;

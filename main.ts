@@ -2146,6 +2146,14 @@ function writeOutputs(
           " candidate terms admitted · the placebo control was rejected",
       ),
     );
+    const topRow = rows[0];
+    const bestFarm = [...rows].sort((a,b)=>b.farm_verdict.usd_per_hour-a.farm_verdict.usd_per_hour)[0];
+    html = bakeById(html, "ans-top", escHtml(topRow.name + " · " + fmtUsd(topRow.implied_value_usd)));
+    html = bakeById(html, "ans-top-sub", escHtml("launch odds " + pct(topRow.launch_odds) + " · rank range #" + topRow.rank_range[0] + "–#" + topRow.rank_range[1] + " · farm " + topRow.farm_verdict.verdict));
+    html = bakeById(html, "ans-farm", escHtml(bestFarm.name + " · $" + Math.round(bestFarm.farm_verdict.usd_per_hour) + "/h"));
+    html = bakeById(html, "ans-farm-sub", escHtml("board #" + bestFarm.rank + " · net " + fmtUsd(Math.round(bestFarm.farm_verdict.net_usd)) + " on " + fmtUsd(bestFarm.farm_verdict.principal_usd) + " principal, scenario F-1"));
+    html = bakeById(html, "ans-skip", escHtml(m.verdict_counts.skip + " of " + rows.length + " farms: SKIP"));
+    html = bakeById(html, "ans-skip-sub", escHtml("only " + m.verdict_counts.worth_it + " clear the bar after gas, time and T-bill capital cost"));
     html = bakeById(html, "kpi-total", fmtInt(rows.length));
     html = bakeById(html, "kpi-ev", fmtUsd(totalEv));
     html = bakeById(html, "kpi-odds", pct(medianOdds));

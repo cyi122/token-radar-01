@@ -305,3 +305,11 @@ input[type="range"] { accent-color: var(--accent); width: 210px; }
 .pin-btn.pinned{color:#f5c451}
 .compare{margin:14px 0}
 .compare-table th:first-child{text-align:left}
+
+/* v6 decision-first cover */
+.hero{padding:18px 22px}.hero h1{font-size:34px;margin:0}.hero-note{font-size:17px;margin:8px 0 4px}.formula{font-size:12px;opacity:.85}
+.answer-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:12px 0}
+.answer{padding:14px 16px}.answer-big{font-size:24px;font-weight:700;line-height:1.15;margin:4px 0}
+.scoreboard{margin:12px 0}.score-value{font-size:15px}
+.table-panel{margin-top:10px}thead th{position:sticky;top:0;background:#07303a;z-index:2}
+@media(max-width:800px){.answer-strip{grid-template-columns:1fr}}
