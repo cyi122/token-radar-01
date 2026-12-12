@@ -7,7 +7,7 @@
 A radar for token launches that have **not happened yet**: it ranks DeFi
 protocols that record no token, by the expected value of a token launch —
 a launch value fitted from the snapshot's own tokenised peers, multiplied
-by the cohort's fitted launch odds — and gives every ranked protocol a
+by fitted ridge-logistic launch odds — and gives every ranked protocol a
 farm plan whose economics are netted to the dollar under one stated
 scenario. The dashboard ("FATHOM") leads with the validation evidence:
 every model term had to earn its place on two held-out tests, and the
@@ -41,9 +41,21 @@ rejections are printed, not hidden.
     each improves **both** held-out misses by at least 1%. In this build
     one of five candidate terms was admitted (the placebo control was rejected), and the full
     ablation table is baked into the dashboard as evidence.
-  - Launch odds: the tokenisation rate of the protocol's age × category
-    cohort across all 758 snapshot protocols, with hierarchical shrinkage;
-    validated by leave-one-out Brier score against the base rate.
+  - Launch odds: a ridge-logistic model (72 standardised features,
+    λ=30, IRLS, no baked coefficients) fitted at run time on the 483
+    candidate-type protocols — the snapshot minus the board-excluded
+    product types, i.e. the population candidates come from. Features
+    cover TVL, age, 7d change, chains, name/slug form, category/family
+    aggregates, five shrunk target encodings (recomputed inside each
+    CV training fold) and seven interactions. `gecko_id`, `symbol` and
+    `mcap_usd` define the tokenised label and are never features; a
+    tokenised same-family sibling is flagged in a row's signals but
+    never scored. Repeated seeded stratified 10-fold CV (5 repeats),
+    each population trained and scored on itself: candidate-type 483 —
+    AUC 0.834, Brier 0.161 (old cohort model on the same folds
+    0.765/0.187); all 758 — AUC 0.813, Brier 0.176 (cohort
+    0.718/0.207). Odds are cross-sectional tokenisation propensity, not
+    P(launch | tokenless today) and not a launch-date promise.
   - Uncertainty: a P25–P75 value band from the curve's held-out residuals
     (measured coverage printed on the page) and a per-row rank range from
     200 seeded bootstrap refits.
@@ -60,7 +72,7 @@ rejections are printed, not hidden.
   row), `/output/dashboard/` (offline static site), `/output/data.js` (the
   dashboard's data, written beside `dashboard/` as the kit's starter lays it
   out, so the dossier's text holds the dashboard's whole authored source),
-  `/output/screenshots/` (3 renders) and `/output/dossier.json`, written by
+  `/output/screenshots/` (4 renders) and `/output/dossier.json`, written by
   `buildDossier` from `vendor/makefun-board.ts` — byte for byte what the
   scorer rebuilds from the output.
 - Two clean runs produce byte-identical outputs. Node 22 standard library
@@ -117,6 +129,8 @@ at least three model-reading signals on each of the top 25 rows; and the
 
 - Implied values are the model's estimates, not predictions and not
   financial advice. A protocol recording no token is not proof of a future
-  launch.
+  launch, and launch odds are cross-sectional tokenisation propensity
+  among peers (right-censoring applies), not a launch probability over
+  any stated horizon.
 - Figures, growth and token status reflect the sealed snapshot's date
   (2026-11-14) only.

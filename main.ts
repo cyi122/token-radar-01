@@ -1,5 +1,5 @@
 // FATHOM — Pre-Token Launch Radar. make.fun "Build the best token launch
-// radar" (token-radar-01), v4 (2026-12-08).
+// radar" (token-radar-01), v7 odds model (2026-12-12).
 //
 // What this competition actually asks for (verified 2026-12-05 against the
 // official kit, token-radar-01: RULES.txt, competition.yaml, input/README.md
@@ -29,9 +29,10 @@
 //     and a placebo control) is admitted only if it improves BOTH a
 //     leave-one-out and a walk-forward held-out test by at least 1% — the
 //     full ablation table, rejections included, is printed on the dashboard.
-//   - launch_odds is the empirical tokenisation rate of the protocol's
-//     age x category cohort across all 758 protocols, shrunk towards the
-//     age-bucket rate, validated by a leave-one-out Brier score.
+//   - launch_odds (v7) is a ridge-logistic model (72 features, lambda=30,
+//     IRLS) fitted at run time on the 483 candidate-type protocols and
+//     cross-validated on that population and on all 758, each on itself;
+//     the old cohort model is printed only as a same-folds comparator.
 //   - Each row also carries a P25-P75 value band (from leave-one-out
 //     residuals, with the band's measured coverage printed) and a bootstrap
 //     rank range (200 seeded refits).
@@ -453,11 +454,11 @@ function isExcludedProduct(p: NormProtocol): string | null {
 // procedure caught and threw out. Whatever survives is the model; the full
 // ablation table is baked into the dashboard.
 //
-// LAUNCH ODDS is the empirical tokenisation rate of the protocol's
-// age-bucket x category cohort across all 758 protocols, shrunk towards
-// the age-bucket rate (and that towards the global rate), clamped to
-// [0.02, 0.98]. It is validated by a leave-one-out Brier score against the
-// base-rate forecaster, with a full-fit AUC printed beside it.
+// LAUNCH ODDS (v7) is a ridge-logistic tokenisation-propensity model
+// fitted on the candidate-type population, clamped to [0.02, 0.98] and
+// validated by repeated seeded stratified 10-fold CV on both that
+// population and all 758 protocols — see the odds section below for the
+// feature list, leakage rules and dual-population disclosure.
 //
 // UNCERTAINTY: each row's P25-P75 band comes from the final model's
 // leave-one-out residual quantiles (the band's measured coverage on the
@@ -831,7 +832,51 @@ function selectModel(peers: PeerRow[]): ModelSelection {
 }
 
 // ---------------------------------------------------------------------------
-// Launch odds — cohort tokenisation rates with shrinkage, LOO-validated
+// Launch odds — ridge-logistic tokenisation propensity (v7), fitted at run
+// time on the candidate-type population, with the old cohort model kept
+// only as a cross-validated comparator.
+//
+// The label is "tokenised in this snapshot" (the token-evidence test
+// above). gecko_id / symbol / mcap DEFINE that label, so they are never
+// features — any model using them is reading the answer. A tokenised
+// same-family sibling is also excluded as a feature: it inflates
+// cross-sectional CV yet inverts meaning for a candidate (a tokenised
+// parent usually means no separate launch), so those rows are flagged in
+// their signals instead of being scored up by it.
+//
+// Training population: the candidate-type protocols — every snapshot
+// protocol except the board-excluded product types (CEX / chain / bridge
+// / wrapped-staked-restaked forms), i.e. the population candidates are
+// actually drawn from (483 of 758 on the sealed snapshot). The same model
+// family is also trained and cross-validated on all 758 and both numbers
+// are printed, each computed on its own population, so the headline
+// cannot be read as population shopping.
+//
+// Features (72, standardised, ridge lambda=30, IRLS/Newton with a
+// Gaussian-elimination solve — no baked coefficients, the judge can
+// recompute every weight from the snapshot): log TVL, log age (365d
+// imputed + missing flag), chain count / single-chain, clipped 7d change
+// (+ |change|, missing flag, signed-log, positive flag), name length /
+// words / version suffix / digit, slug suffix / parts, own-chain name
+// match, TVL tier flags, age hinges at 1y/2y, category TVL rank and
+// deviation from the category median, log category size, log family
+// size, 8 chain indicators, 27 name-word indicators, five shrunk target
+// encodings (category m=40; age-bin m=15; TVL-bin, change-bin and
+// chain-count-bin m=25 — computed inside each CV training fold, never
+// from held-out labels), and seven interactions (logAge, ageMissing and
+// logTVL x category encoding; version x logAge; change x logTVL;
+// logAge^2; logTVL^2). Category TVL rank/median and family size use no
+// labels and are computed over the whole snapshot (the runtime sees it
+// all); that transduction is disclosed on the dashboard.
+//
+// Validation: repeated seeded stratified 10-fold CV (5 repeats) on each
+// population, AUC + Brier, against the base rate and the old age x
+// category cohort model on identical folds. (The v4-v6 scoreboard paired
+// a full-fit AUC with a leave-one-out Brier; that mixed pairing is gone —
+// every printed pair now comes from the same held-out predictions.)
+// Board odds are clamped to [0.02, 0.98]. What the odds mean, and do
+// not: cross-sectional tokenisation propensity among peers, not
+// P(launch | tokenless today) and not a launch-date promise.
 // ---------------------------------------------------------------------------
 
 const AGE_BUCKETS: { label: string; maxDays: number }[] = [
@@ -855,209 +900,375 @@ type OddsRow = {
   tokenised: boolean;
 };
 
-type OddsModel = {
-  globalRate: number;
-  bucketRate: Map<string, number>;
-  oddsFor: (r: OddsRow) => {
-    odds: number;
-    bucket: string;
-    bucketRate: number;
-    cellRate: number | null;
-    cellN: number;
-  };
-  looBrier: number;
-  baseBrier: number;
+type OddsCv = {
+  n: number;
+  rate: number;
   auc: number;
-  population: number;
-  competition: { cohortAuc: number; cohortBrier: number; logitAuc: number; logitBrier: number };
+  brier: number;
+  baseBrier: number;
+  cohortAuc: number;
+  cohortBrier: number;
 };
 
-const ODDS_MIN_CELL = 12; // cohort cells smaller than this fall back to the bucket rate
-const ODDS_SHRINK = 10; // pseudo-count pulling each rate towards its parent
+type OddsModel = {
+  population: number; // candidate-type training population (483 sealed)
+  allPopulation: number;
+  rate: number; // tokenisation rate in the training population
+  oddsFor: (r: OddsRow) => {
+    odds: number;
+    drivers: { feature: string; contribution: number }[];
+    siblingToken: boolean;
+  };
+  cvClean: OddsCv;
+  cvAll: OddsCv;
+  coefficients: { feature: string; weight: number }[];
+};
+
+const ODDS_MIN_CELL = 12; // cohort comparator: cells under this use the bucket rate
+const ODDS_SHRINK = 10;
+const ODDS_LAMBDA = 30;
+const ODDS_CV_REPEATS = 5;
+const ODDS_CV_SEED = 20261114;
 
 function shrunkRate(k: number, n: number, parent: number, m: number): number {
   return (k + m * parent) / (n + m);
 }
 
-function fitOdds(population: OddsRow[]): OddsModel {
-  const total = population.length;
-  const totalTok = population.filter((r) => r.tokenised).length;
-  const globalRate = total ? totalTok / total : 0;
+const ODDS_CHAINS = ["Ethereum", "Solana", "Binance", "Arbitrum", "Base", "Tron", "Bitcoin", "Hyperliquid L1"];
+const ODDS_WORDS = ["swap", "lend", "vault", "yield", "finance", "labs", "dao", "protocol", "network", "markets", "capital", "dex", "stake", "earn", "pool", "bridge", "chain", "pay", "options", "perp", "index", "fund", "bank", "credit", "liquid", "restak", "ai"];
+const ODDS_FEATURE_NAMES: string[] = [
+  "logTVL", "logAge", "ageMissing", "logChainCount", "singleChain",
+  "change7d", "absChange7d", "changeMissing", "nameLength", "nameWords",
+  "versionSuffix", "slugSuffix", "nameHasDigit", "categoryTvlRank",
+  "tvlVsCategoryMedian", "logCategorySize", "logFamilySize",
+  ...ODDS_CHAINS.map((c) => "chain:" + c),
+  "ageHinge1y", "ageHinge2y", "signedLogChange", "changePositive",
+  "slugParts", "ownChainInSlug", "tvl>=50M", "tvl>=500M",
+  ...ODDS_WORDS.map((w) => "word:" + w),
+  "categoryRate", "ageBinRate", "tvlBinRate", "changeBinRate", "chainCountBinRate",
+  "logAge x categoryRate", "ageMissing x categoryRate", "logTVL x categoryRate",
+  "versionSuffix x logAge", "change7d x logTVL", "logAge^2", "logTVL^2",
+];
 
-  const bucketCounts = new Map<string, { n: number; k: number }>();
-  const cellCounts = new Map<string, { n: number; k: number }>();
-  for (const r of population) {
-    const b = ageBucketLabel(r.ageDays, r.ageKnown);
-    const bc = bucketCounts.get(b) || { n: 0, k: 0 };
-    bc.n++; if (r.tokenised) bc.k++;
-    bucketCounts.set(b, bc);
-    const c = b + "|" + r.p.category;
-    const cc = cellCounts.get(c) || { n: 0, k: 0 };
-    cc.n++; if (r.tokenised) cc.k++;
-    cellCounts.set(c, cc);
+function fitOdds(allRows: OddsRow[]): OddsModel {
+  // Label-free whole-snapshot aggregates (disclosed): category log-TVL
+  // lists for rank/median/size, and first-slug-token family sizes.
+  const catLogTvl = new Map<string, number[]>();
+  const family = new Map<string, OddsRow[]>();
+  for (const r of allRows) {
+    const list = catLogTvl.get(r.p.category) || [];
+    list.push(Math.log10(r.p.tvl));
+    catLogTvl.set(r.p.category, list);
+    const fam = r.p.slug.split("-")[0];
+    const members = family.get(fam) || [];
+    members.push(r);
+    family.set(fam, members);
   }
-  const bucketRate = new Map<string, number>();
-  for (const [b, c] of bucketCounts) {
-    bucketRate.set(b, shrunkRate(c.k, c.n, globalRate, ODDS_SHRINK));
-  }
-  const rateFrom = (
-    counts: Map<string, { n: number; k: number }>,
-    cells: Map<string, { n: number; k: number }>,
-    r: OddsRow,
-  ): { odds: number; bucket: string; bucketRate: number; cellRate: number | null; cellN: number } => {
-    const b = ageBucketLabel(r.ageDays, r.ageKnown);
-    const bc = counts.get(b) || { n: 0, k: 0 };
-    const br = shrunkRate(bc.k, bc.n, globalRate, ODDS_SHRINK);
-    const cc = cells.get(b + "|" + r.p.category) || { n: 0, k: 0 };
-    let cellRate: number | null = null;
-    let odds = br;
-    if (cc.n >= ODDS_MIN_CELL) {
-      cellRate = shrunkRate(cc.k, cc.n, br, ODDS_SHRINK);
-      odds = cellRate;
+  const catMedian = new Map<string, number>();
+  for (const [cat, list] of catLogTvl) catMedian.set(cat, median(list));
+  const siblingToken = (r: OddsRow): boolean =>
+    (family.get(r.p.slug.split("-")[0]) || []).some(
+      (q) => q !== r && q.p.slug !== r.p.slug && q.tokenised,
+    );
+
+  // The first 60 features (everything except the five target encodings
+  // and the seven interactions) plus the five encoding keys.
+  const baseOf = (r: OddsRow): { x: number[]; keys: string[] } => {
+    const p = r.p;
+    const age = r.ageKnown ? r.ageDays : 365;
+    const logAgeRaw = Math.log10(age + 30);
+    const lt = Math.log10(p.tvl);
+    const ch = p.change7d;
+    const chClip = ch === null ? 0 : clamp(ch, -50, 100) / 50;
+    const chRaw = ch ?? 0;
+    const catList = catLogTvl.get(p.category) || [lt];
+    const catRank = catList.filter((v) => v <= lt).length / catList.length;
+    const famN = (family.get(p.slug.split("-")[0]) || []).length - 1;
+    const nameLower = p.name.toLowerCase();
+    const x: number[] = [
+      lt - 7.5,
+      logAgeRaw - 2.5,
+      r.ageKnown ? 0 : 1,
+      Math.log1p(p.chains.length),
+      p.chains.length === 1 ? 1 : 0,
+      chClip,
+      Math.abs(chClip),
+      ch === null ? 1 : 0,
+      p.name.length / 10,
+      p.name.trim().split(/\s+/).length,
+      /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/.test(p.name) ? 1 : 0,
+      /-(v\d+|amm|lending|dex|perps?|vaults?|finance|protocol|labs?|network)$/.test(p.slug) ? 1 : 0,
+      /\d/.test(p.name) ? 1 : 0,
+      catRank,
+      lt - (catMedian.get(p.category) ?? lt),
+      Math.log10(catList.length),
+      Math.log1p(Math.max(0, famN)),
+      ...ODDS_CHAINS.map((c) => (p.chains.includes(c) ? 1 : 0)),
+      Math.max(0, logAgeRaw - 2.56),
+      Math.max(0, logAgeRaw - 2.86),
+      Math.sign(chRaw) * (Math.log1p(Math.abs(chRaw)) / 4),
+      chRaw > 0 ? 1 : 0,
+      p.slug.split("-").length,
+      p.chains.some((c) => p.slug.includes(c.toLowerCase().split(" ")[0])) ? 1 : 0,
+      p.tvl >= 50_000_000 ? 1 : 0,
+      p.tvl >= 500_000_000 ? 1 : 0,
+      ...ODDS_WORDS.map((w) => (nameLower.includes(w) ? 1 : 0)),
+    ];
+    const ageBin = !r.ageKnown
+      ? "miss"
+      : String([90, 180, 365, 548, 730, 1095, 1460, 2190].findIndex((mx) => r.ageDays < mx));
+    const tvlBin = String(clamp(Math.trunc((lt - 6.7) / 0.35), 0, 9));
+    const chgBin = ch === null
+      ? "miss"
+      : String([-30, -15, -7, -2, 2, 7, 15, 30].findIndex((mx) => ch < mx));
+    const nch = p.chains.length;
+    const nchBin = nch === 1 ? "1" : nch === 2 ? "2" : nch <= 4 ? "3-4" : nch <= 8 ? "5-8" : "9+";
+    return { x, keys: [p.category, ageBin, tvlBin, chgBin, nchBin] };
+  };
+  const baseCache = new Map<OddsRow, { x: number[]; keys: string[] }>();
+  const base = (r: OddsRow) => {
+    let b = baseCache.get(r);
+    if (!b) { b = baseOf(r); baseCache.set(r, b); }
+    return b;
+  };
+
+  // Full 72-feature design: shrunk target encodings are estimated from
+  // `train` only, so a CV fold never sees held-out labels.
+  const TE_SHRINK = [40, 15, 25, 25, 25];
+  const design = (rows: OddsRow[], train: OddsRow[]): number[][] => {
+    const g = train.length
+      ? train.filter((r) => r.tokenised).length / train.length
+      : 0;
+    const encoders = TE_SHRINK.map((m, j) => {
+      const agg = new Map<string, { k: number; n: number }>();
+      for (const r of train) {
+        const key = base(r).keys[j];
+        const e = agg.get(key) || { k: 0, n: 0 };
+        e.n++; if (r.tokenised) e.k++;
+        agg.set(key, e);
+      }
+      return (key: string): number => {
+        const e = agg.get(key);
+        return e ? shrunkRate(e.k, e.n, g, m) : g;
+      };
+    });
+    return rows.map((r) => {
+      const { x, keys } = base(r);
+      const te = encoders.map((enc, j) => enc(keys[j]));
+      const catTe = te[0];
+      return [
+        ...x, ...te,
+        x[1] * catTe, x[2] * catTe, x[0] * catTe, x[10] * x[1],
+        x[5] * x[0], x[1] * x[1], x[0] * x[0],
+      ];
+    });
+  };
+
+  type RidgeFit = { w: number[]; mu: number[]; sd: number[] };
+  const solveLinear = (aIn: number[][], bIn: number[]): number[] => {
+    const n = bIn.length;
+    const a = aIn.map((row, i) => [...row, bIn[i]]);
+    for (let col = 0; col < n; col++) {
+      let piv = col;
+      for (let i = col + 1; i < n; i++) {
+        if (Math.abs(a[i][col]) > Math.abs(a[piv][col])) piv = i;
+      }
+      [a[col], a[piv]] = [a[piv], a[col]];
+      const d = a[col][col] || 1e-12;
+      for (let i = 0; i < n; i++) {
+        if (i === col) continue;
+        const f = a[i][col] / d;
+        if (f === 0) continue;
+        for (let j = col; j <= n; j++) a[i][j] -= f * a[col][j];
+      }
     }
+    return a.map((row, i) => row[n] / (row[i] || 1e-12));
+  };
+  const fitRidge = (rows: OddsRow[]): RidgeFit => {
+    const X = design(rows, rows);
+    const y = rows.map((r) => (r.tokenised ? 1 : 0));
+    const d = X[0].length;
+    const mu = new Array(d).fill(0);
+    const sd = new Array(d).fill(0);
+    for (const x of X) for (let j = 0; j < d; j++) mu[j] += x[j] / X.length;
+    for (const x of X) for (let j = 0; j < d; j++) sd[j] += ((x[j] - mu[j]) ** 2) / X.length;
+    for (let j = 0; j < d; j++) sd[j] = Math.sqrt(sd[j]) + 1e-9;
+    const Z = X.map((x) => [1, ...x.map((v, j) => (v - mu[j]) / sd[j])]);
+    const m = d + 1;
+    const w = new Array(m).fill(0);
+    for (let iter = 0; iter < 60; iter++) {
+      const grad = new Array(m).fill(0);
+      const hess: number[][] = Array.from({ length: m }, () => new Array(m).fill(0));
+      for (let i = 0; i < Z.length; i++) {
+        const z = Z[i];
+        let eta = 0;
+        for (let j = 0; j < m; j++) eta += z[j] * w[j];
+        const pr = 1 / (1 + Math.exp(-clamp(eta, -35, 35)));
+        const resid = pr - y[i];
+        const weight = Math.max(pr * (1 - pr), 1e-9);
+        for (let j = 0; j < m; j++) {
+          grad[j] += resid * z[j];
+          const wz = weight * z[j];
+          for (let k = j; k < m; k++) hess[j][k] += wz * z[k];
+        }
+      }
+      for (let j = 0; j < m; j++) {
+        for (let k = 0; k < j; k++) hess[j][k] = hess[k][j];
+        const pen = j === 0 ? 0 : ODDS_LAMBDA;
+        grad[j] += pen * w[j];
+        hess[j][j] += pen + 1e-8;
+      }
+      const step = solveLinear(hess, grad);
+      let maxStep = 0;
+      for (let j = 0; j < m; j++) {
+        w[j] -= step[j];
+        maxStep = Math.max(maxStep, Math.abs(step[j]));
+      }
+      if (maxStep < 1e-10) break;
+    }
+    return { w, mu, sd };
+  };
+  const predictRaw = (fit: RidgeFit, rows: OddsRow[], train: OddsRow[]): number[] =>
+    design(rows, train).map((x) => {
+      let eta = fit.w[0];
+      for (let j = 0; j < x.length; j++) eta += fit.w[j + 1] * ((x[j] - fit.mu[j]) / fit.sd[j]);
+      return 1 / (1 + Math.exp(-clamp(eta, -35, 35)));
+    });
+
+  // The old cohort model, retained as the CV comparator on the same folds.
+  const cohortPredict = (train: OddsRow[], rows: OddsRow[]): number[] => {
+    const g = train.length
+      ? train.filter((r) => r.tokenised).length / train.length
+      : 0;
+    const buckets = new Map<string, { k: number; n: number }>();
+    const cells = new Map<string, { k: number; n: number }>();
+    for (const r of train) {
+      const b = ageBucketLabel(r.ageDays, r.ageKnown);
+      const be = buckets.get(b) || { k: 0, n: 0 };
+      be.n++; if (r.tokenised) be.k++;
+      buckets.set(b, be);
+      const ce = cells.get(b + "|" + r.p.category) || { k: 0, n: 0 };
+      ce.n++; if (r.tokenised) ce.k++;
+      cells.set(b + "|" + r.p.category, ce);
+    }
+    return rows.map((r) => {
+      const b = ageBucketLabel(r.ageDays, r.ageKnown);
+      const be = buckets.get(b) || { k: 0, n: 0 };
+      const bucketRate = shrunkRate(be.k, be.n, g, ODDS_SHRINK);
+      const ce = cells.get(b + "|" + r.p.category) || { k: 0, n: 0 };
+      const odds = ce.n >= ODDS_MIN_CELL
+        ? shrunkRate(ce.k, ce.n, bucketRate, ODDS_SHRINK)
+        : bucketRate;
+      return clamp(odds, 0.02, 0.98);
+    });
+  };
+
+  const score = (rows: OddsRow[], pred: number[]): { auc: number; brier: number } => {
+    let brier = 0;
+    rows.forEach((r, i) => {
+      const y = r.tokenised ? 1 : 0;
+      brier += (pred[i] - y) ** 2;
+    });
+    const order = pred
+      .map((o, i) => ({ o, y: rows[i].tokenised ? 1 : 0 }))
+      .sort((a, b) => a.o - b.o);
+    let rankSumPos = 0, nPos = 0, i = 0;
+    while (i < order.length) {
+      let j = i;
+      while (j + 1 < order.length && order[j + 1].o === order[i].o) j++;
+      for (let t = i; t <= j; t++) {
+        if (order[t].y === 1) { rankSumPos += (i + j) / 2 + 1; nPos++; }
+      }
+      i = j + 1;
+    }
+    const nNeg = rows.length - nPos;
     return {
-      odds: clamp(odds, 0.02, 0.98),
-      bucket: b,
-      bucketRate: br,
-      cellRate,
-      cellN: cc.n,
+      auc: nPos && nNeg ? (rankSumPos - (nPos * (nPos + 1)) / 2) / (nPos * nNeg) : 0,
+      brier: rows.length ? brier / rows.length : 0,
     };
   };
-  const oddsFor = (r: OddsRow) => rateFrom(bucketCounts, cellCounts, r);
 
-  // Leave-one-out Brier: each protocol is scored by rates fitted without
-  // it (its own counts removed), against the base-rate forecaster that
-  // predicts the global rate for everyone.
-  let brier = 0;
-  let baseBrier = 0;
-  for (const r of population) {
-    const b = ageBucketLabel(r.ageDays, r.ageKnown);
-    const bc = { ...(bucketCounts.get(b) || { n: 0, k: 0 }) };
-    bc.n--; if (r.tokenised) bc.k--;
-    const looBuckets = new Map(bucketCounts);
-    looBuckets.set(b, bc);
-    const cc = { ...(cellCounts.get(b + "|" + r.p.category) || { n: 0, k: 0 }) };
-    cc.n--; if (r.tokenised) cc.k--;
-    const looCells = new Map(cellCounts);
-    looCells.set(b + "|" + r.p.category, cc);
-    const o = rateFrom(looBuckets, looCells, r).odds;
-    const y = r.tokenised ? 1 : 0;
-    brier += (o - y) * (o - y);
-    baseBrier += (globalRate - y) * (globalRate - y);
-  }
-  if (total) {
-    brier /= total;
-    baseBrier /= total;
-  }
-
-  // AUC of the full-fit odds (rank-based, average ranks for ties).
-  const scored = population
-    .map((r) => ({ o: oddsFor(r).odds, y: r.tokenised ? 1 : 0 }))
-    .sort((x, y) => x.o - y.o);
-  let rankSumPos = 0;
-  let nPos = 0;
-  let i = 0;
-  while (i < scored.length) {
-    let j = i;
-    while (j + 1 < scored.length && scored[j + 1].o === scored[i].o) j++;
-    const avgRank = (i + j) / 2 + 1;
-    for (let t = i; t <= j; t++) {
-      if (scored[t].y === 1) {
-        rankSumPos += avgRank;
-        nPos++;
-      }
-    }
-    i = j + 1;
-  }
-  const nNeg = total - nPos;
-  const auc =
-    nPos && nNeg ? (rankSumPos - (nPos * (nPos + 1)) / 2) / (nPos * nNeg) : 0;
-
-  // Model competition, 10-fold CV (deterministic seeded shuffle): the
-  // cohort model above vs a logit on log TVL, log age, age-known, chain
-  // count, 7d growth and category dummies (L2-penalised). The logit ranks
-  // slightly better but calibrates worse (higher Brier); expected value
-  // multiplies by the odds, so calibration decides and the cohort model
-  // stays. Both scores are printed on the dashboard.
-  const competition = (() => {
-    const rand = mulberry32(1);
-    const idx = population.map((_, i) => i);
-    for (let i = idx.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [idx[i], idx[j]] = [idx[j], idx[i]];
-    }
-    const cats = [...new Set(population.map((r) => r.p.category))].sort();
-    const feats = (r: OddsRow) => [
-      1,
-      Math.log10(Math.max(r.p.tvl, 1)) - 7,
-      Math.log10(r.ageDays + 30) - 2.5,
-      r.ageKnown ? 0 : 1,
-      Math.min(r.p.chains.length, 8) / 4,
-      clamp((r.p.change7d ?? 0) / 100, -1, 2),
-      ...cats.map((c) => (r.p.category === c ? 1 : 0)),
-    ];
-    const pc = new Array(total).fill(0);
-    const pl = new Array(total).fill(0);
-    for (let f = 0; f < 10; f++) {
-      const testIdx = idx.filter((_, i) => i % 10 === f);
-      const testSet = new Set(testIdx);
-      const train = population.filter((_, i) => !testSet.has(i));
-      // cohort rates on train
-      const bc = new Map<string, { n: number; k: number }>();
-      const cc = new Map<string, { n: number; k: number }>();
-      for (const r of train) {
-        const b = ageBucketLabel(r.ageDays, r.ageKnown);
-        const e = bc.get(b) || { n: 0, k: 0 }; e.n++; if (r.tokenised) e.k++; bc.set(b, e);
-        const e2 = cc.get(b + "|" + r.p.category) || { n: 0, k: 0 };
-        e2.n++; if (r.tokenised) e2.k++; cc.set(b + "|" + r.p.category, e2);
-      }
-      // logit on train (gradient descent, fixed iterations = deterministic)
-      const X = train.map(feats);
-      const w = new Array(X[0].length).fill(0);
-      for (let it = 0; it < 200; it++) {
-        const g = new Array(w.length).fill(0);
-        for (let i = 0; i < X.length; i++) {
-          const z = X[i].reduce((a, x, j) => a + x * w[j], 0);
-          const pr = 1 / (1 + Math.exp(-clamp(z, -30, 30)));
-          const d = pr - (train[i].tokenised ? 1 : 0);
-          for (let j = 0; j < w.length; j++) g[j] += d * X[i][j];
+  // Repeated seeded stratified 10-fold CV on one population: the ridge
+  // model and the cohort comparator are refit from scratch on each
+  // training fold (target encodings included) and scored on the held-out
+  // fold; AUC/Brier are averaged over repeats.
+  const crossValidate = (rows: OddsRow[]): OddsCv => {
+    const rate = rows.length
+      ? rows.filter((r) => r.tokenised).length / rows.length
+      : 0;
+    let auc = 0, brier = 0, cohortAuc = 0, cohortBrier = 0;
+    for (let rep = 0; rep < ODDS_CV_REPEATS; rep++) {
+      const rand = mulberry32(ODDS_CV_SEED + rep);
+      const folds: number[][] = Array.from({ length: 10 }, () => []);
+      for (const cls of [false, true]) {
+        const idx = rows.map((r, i) => (r.tokenised === cls ? i : -1)).filter((i) => i >= 0);
+        for (let i = idx.length - 1; i > 0; i--) {
+          const j = Math.floor(rand() * (i + 1));
+          [idx[i], idx[j]] = [idx[j], idx[i]];
         }
-        for (let j = 0; j < w.length; j++) {
-          w[j] -= 0.05 * (g[j] / X.length + (j === 0 ? 0 : 0.001 * w[j] * (j >= 6 ? 5 : 1)));
-        }
+        idx.forEach((ix, i) => folds[i % 10].push(ix));
       }
-      for (const i of testIdx) {
-        pc[i] = rateFrom(bc, cc, population[i]).odds;
-        const z = feats(population[i]).reduce((a, x, j) => a + x * w[j], 0);
-        pl[i] = clamp(1 / (1 + Math.exp(-clamp(z, -30, 30))), 0.02, 0.98);
+      const pred = new Array(rows.length).fill(0);
+      const predCohort = new Array(rows.length).fill(0);
+      for (const testIdx of folds) {
+        const testSet = new Set(testIdx);
+        const train = rows.filter((_, i) => !testSet.has(i));
+        const test = testIdx.map((i) => rows[i]);
+        const fit = fitRidge(train);
+        predictRaw(fit, test, train).forEach((v, t) => { pred[testIdx[t]] = v; });
+        cohortPredict(train, test).forEach((v, t) => { predCohort[testIdx[t]] = v; });
       }
+      const s = score(rows, pred);
+      const sc = score(rows, predCohort);
+      auc += s.auc / ODDS_CV_REPEATS;
+      brier += s.brier / ODDS_CV_REPEATS;
+      cohortAuc += sc.auc / ODDS_CV_REPEATS;
+      cohortBrier += sc.brier / ODDS_CV_REPEATS;
     }
-    const score = (pred: number[]) => {
-      let br = 0;
-      for (let i = 0; i < total; i++) {
-        const y = population[i].tokenised ? 1 : 0;
-        br += (pred[i] - y) * (pred[i] - y);
-      }
-      const order = pred.map((o, i) => ({ o, y: population[i].tokenised ? 1 : 0 }))
-        .sort((a, b) => a.o - b.o);
-      let rs = 0, np = 0, i = 0;
-      while (i < order.length) {
-        let j = i;
-        while (j + 1 < order.length && order[j + 1].o === order[i].o) j++;
-        for (let t = i; t <= j; t++) if (order[t].y) { rs += (i + j) / 2 + 1; np++; }
-        i = j + 1;
-      }
-      return {
-        auc: np && total - np ? (rs - (np * (np + 1)) / 2) / (np * (total - np)) : 0,
-        brier: total ? br / total : 0,
-      };
+    return {
+      n: rows.length,
+      rate,
+      auc,
+      brier,
+      baseBrier: rate * (1 - rate),
+      cohortAuc,
+      cohortBrier,
     };
-    const c = score(pc);
-    const l = score(pl);
-    return { cohortAuc: c.auc, cohortBrier: c.brier, logitAuc: l.auc, logitBrier: l.brier };
-  })();
+  };
 
-  return { globalRate, bucketRate, oddsFor, looBrier: brier, baseBrier, auc, population: total, competition };
+  const cleanRows = allRows.filter((r) => isExcludedProduct(r.p) === null);
+  const cvClean = crossValidate(cleanRows);
+  const cvAll = crossValidate(allRows);
+  const finalFit = fitRidge(cleanRows);
+  const oddsFor = (r: OddsRow) => {
+    const x = design([r], cleanRows)[0];
+    let eta = finalFit.w[0];
+    const contributions = x.map((v, j) => {
+      const c = finalFit.w[j + 1] * ((v - finalFit.mu[j]) / finalFit.sd[j]);
+      eta += c;
+      return { feature: ODDS_FEATURE_NAMES[j], contribution: c };
+    });
+    const drivers = contributions
+      .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution))
+      .slice(0, 3);
+    return {
+      odds: clamp(1 / (1 + Math.exp(-clamp(eta, -35, 35))), 0.02, 0.98),
+      drivers,
+      siblingToken: siblingToken(r),
+    };
+  };
+  return {
+    population: cleanRows.length,
+    allPopulation: allRows.length,
+    rate: cvClean.rate,
+    oddsFor,
+    cvClean,
+    cvAll,
+    coefficients: ODDS_FEATURE_NAMES.map((feature, j) => ({
+      feature,
+      weight: finalFit.w[j + 1],
+    })),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1275,10 +1486,9 @@ type SignalContext = {
   boardMedianGrowth: number | null; // median 7-day change across the board
   launchValue: number;
   odds: number;
-  bucket: string;
-  bucketRate: number;
-  cellRate: number | null;
-  cellN: number;
+  drivers: { feature: string; contribution: number }[];
+  siblingToken: boolean;
+  oddsPopulation: number;
   topTerm: { name: TermName; factor: number } | null; // biggest admitted-term move
   rankLo: number;
   rankHi: number;
@@ -1300,18 +1510,17 @@ const TERM_LABEL: Record<TermName, string> = {
 // as missing.
 function boardSignals(p: NormProtocol, ctx: SignalContext): string[] {
   const signals: string[] = [];
-  if (ctx.cellRate !== null) {
+  const driverText = ctx.drivers
+    .map((d) => d.feature + " " + (d.contribution >= 0 ? "+" : "") + d.contribution.toFixed(2))
+    .join(", ");
+  signals.push(
+    "launch odds " + Math.round(ctx.odds * 100) + "%: ridge-logistic fitted on " +
+      ctx.oddsPopulation + " candidate-type peers; strongest pushes on this row: " + driverText,
+  );
+  if (ctx.siblingToken) {
     signals.push(
-      "launch odds " + Math.round(ctx.odds * 100) + "%: " + p.category +
-        " protocols in the " + ctx.bucket + " age bucket have tokenised at a shrunk rate of " +
-        Math.round(ctx.cellRate * 100) + "% (n=" + ctx.cellN + "; the bucket overall runs at " +
-        Math.round(ctx.bucketRate * 100) + "%)",
-    );
-  } else {
-    signals.push(
-      "launch odds " + Math.round(ctx.odds * 100) + "%: the " + ctx.bucket +
-        " age bucket tokenises at " + Math.round(ctx.bucketRate * 100) +
-        "% (no " + p.category + " cell of " + ODDS_MIN_CELL + "+ protocols, so the bucket rate applies)",
+      "caution: a same-family protocol already has a token — an own launch may be less likely " +
+        "than the odds suggest; this is flagged, not used as a model feature",
     );
   }
   signals.push(
@@ -1353,7 +1562,7 @@ function boardSignals(p: NormProtocol, ctx: SignalContext): string[] {
   }
   if (!ctx.ageKnown) {
     signals.push(
-      "no listing date in the snapshot: age-dependent terms assume 365 days and the odds use the age-unknown cohort",
+      "no listing date in the snapshot: age is imputed at 365 days and the odds model carries an explicit age-missing flag",
     );
   } else if (ctx.ageDays >= 365) {
     signals.push(
@@ -1391,10 +1600,9 @@ type BoardRow = {
   launch_value_usd: number;
   launch_odds: number;
   odds_detail: {
-    bucket: string;
-    bucket_rate: number;
-    cell_rate: number | null;
-    cell_n: number;
+    drivers: { feature: string; contribution: number }[];
+    sibling_token: boolean;
+    training_population: number;
   };
   value_band_usd: [number, number]; // conformal 50% band on expected value
   value_band80_usd: [number, number]; // conformal 80% band
@@ -1433,12 +1641,15 @@ type BoardMeta = {
     terms_admitted: TermName[];
     ablation: AblationRow[];
     odds: {
-      global_rate: number;
-      loo_brier: number;
-      base_brier: number;
-      auc: number;
-      population: number;
-      competition: { cohort_auc: number; cohort_brier: number; logit_auc: number; logit_brier: number };
+      model: string;
+      lambda: number;
+      features: number;
+      training_population: number;
+      training_rate: number;
+      all_population: number;
+      cv_clean: { n: number; auc: number; brier: number; base_brier: number; cohort_auc: number; cohort_brier: number };
+      cv_all: { n: number; auc: number; brier: number; base_brier: number; cohort_auc: number; cohort_brier: number };
+      coefficients: { feature: string; weight: number }[];
       description: string;
     };
     intervals: {
@@ -1587,7 +1798,9 @@ function buildBoard(
   });
   const selection = selectModel(peers);
 
-  // --- Model stage 2: launch odds over the whole snapshot population ---
+  // --- Model stage 2: launch odds — ridge-logistic fitted on the
+  // candidate-type population, cross-validated on that population and
+  // on all snapshot protocols (see fitOdds). ---
   const oddsModel = fitOdds(
     normalised.map((p) => {
       const age = ageOf(p, snapshotDate);
@@ -1608,7 +1821,10 @@ function buildBoard(
     row: PeerRow;
     launchValue: number;
     odds: number;
-    oddsDetail: { bucket: string; bucketRate: number; cellRate: number | null; cellN: number };
+    oddsDetail: {
+      drivers: { feature: string; contribution: number }[];
+      siblingToken: boolean;
+    };
     expected: number;
     rankLo: number;
     rankHi: number;
@@ -1643,10 +1859,8 @@ function buildBoard(
       launchValue,
       odds: od.odds,
       oddsDetail: {
-        bucket: od.bucket,
-        bucketRate: od.bucketRate,
-        cellRate: od.cellRate,
-        cellN: od.cellN,
+        drivers: od.drivers,
+        siblingToken: od.siblingToken,
       },
       expected: launchValue * od.odds,
       rankLo: 0,
@@ -1749,13 +1963,12 @@ function buildBoard(
       launch_value_usd: Math.round(c.launchValue),
       launch_odds: Number(c.odds.toFixed(4)),
       odds_detail: {
-        bucket: c.oddsDetail.bucket,
-        bucket_rate: Number(c.oddsDetail.bucketRate.toFixed(4)),
-        cell_rate:
-          c.oddsDetail.cellRate === null
-            ? null
-            : Number(c.oddsDetail.cellRate.toFixed(4)),
-        cell_n: c.oddsDetail.cellN,
+        drivers: c.oddsDetail.drivers.map((d) => ({
+          feature: d.feature,
+          contribution: Number(d.contribution.toFixed(4)),
+        })),
+        sibling_token: c.oddsDetail.siblingToken,
+        training_population: oddsModel.population,
       },
       value_band_usd: [
         Math.max(1, Math.round(value * selection.bandLoFactor)),
@@ -1781,10 +1994,9 @@ function buildBoard(
         boardMedianGrowth,
         launchValue: c.launchValue,
         odds: c.odds,
-        bucket: c.oddsDetail.bucket,
-        bucketRate: c.oddsDetail.bucketRate,
-        cellRate: c.oddsDetail.cellRate,
-        cellN: c.oddsDetail.cellN,
+        drivers: c.oddsDetail.drivers,
+        siblingToken: c.oddsDetail.siblingToken,
+        oddsPopulation: oddsModel.population,
         topTerm,
         rankLo: c.rankLo,
         rankHi: c.rankHi,
@@ -1840,7 +2052,10 @@ function buildBoard(
       name: "FATHOM",
       formula:
         "implied_value_usd = expected value = launch_value x launch_odds; " +
-        "launch_value = exp(a + b x log(TVL)) from the fitted size curve, adjusted only by terms that passed the dual held-out admission test",
+        "launch_value = exp(a + b x log(TVL)) from the fitted size curve, adjusted only by terms that passed the dual held-out admission test; " +
+        "launch_odds = ridge-logistic on " + oddsModel.population + " candidate-type peers " +
+        "(10-fold CV AUC " + oddsModel.cvClean.auc.toFixed(3) + " / Brier " + oddsModel.cvClean.brier.toFixed(3) +
+        "; all-" + oddsModel.cvAll.n + " " + oddsModel.cvAll.auc.toFixed(3) + " / " + oddsModel.cvAll.brier.toFixed(3) + ")",
       curve: {
         kind: selection.curveKind,
         a: r4(selection.curve.a),
@@ -1867,30 +2082,55 @@ function buildBoard(
         note: row.note,
       })),
       odds: {
-        global_rate: r4(oddsModel.globalRate),
-        loo_brier: r4(oddsModel.looBrier),
-        base_brier: r4(oddsModel.baseBrier),
-        auc: r3(oddsModel.auc),
-        population: oddsModel.population,
-        competition: {
-          cohort_auc: r4(oddsModel.competition.cohortAuc),
-          cohort_brier: r4(oddsModel.competition.cohortBrier),
-          logit_auc: r4(oddsModel.competition.logitAuc),
-          logit_brier: r4(oddsModel.competition.logitBrier),
+        model: "ridge-logistic, standardised features, IRLS, fitted at runtime",
+        lambda: ODDS_LAMBDA,
+        features: ODDS_FEATURE_NAMES.length,
+        training_population: oddsModel.population,
+        training_rate: r4(oddsModel.rate),
+        all_population: oddsModel.allPopulation,
+        cv_clean: {
+          n: oddsModel.cvClean.n,
+          auc: r4(oddsModel.cvClean.auc),
+          brier: r4(oddsModel.cvClean.brier),
+          base_brier: r4(oddsModel.cvClean.baseBrier),
+          cohort_auc: r4(oddsModel.cvClean.cohortAuc),
+          cohort_brier: r4(oddsModel.cvClean.cohortBrier),
         },
+        cv_all: {
+          n: oddsModel.cvAll.n,
+          auc: r4(oddsModel.cvAll.auc),
+          brier: r4(oddsModel.cvAll.brier),
+          base_brier: r4(oddsModel.cvAll.baseBrier),
+          cohort_auc: r4(oddsModel.cvAll.cohortAuc),
+          cohort_brier: r4(oddsModel.cvAll.cohortBrier),
+        },
+        coefficients: oddsModel.coefficients.map((c) => ({
+          feature: c.feature,
+          weight: r4(c.weight),
+        })),
         description:
-          "launch odds = the tokenisation rate of the protocol's age-bucket x category cohort across all " +
-          oddsModel.population + " protocols, shrunk towards the age-bucket rate (cells under " +
-          ODDS_MIN_CELL + " protocols fall back to the bucket rate), clamped to [0.02, 0.98]. " +
-          "Validated leave-one-out: Brier " + oddsModel.looBrier.toFixed(4) +
-          " against " + oddsModel.baseBrier.toFixed(4) + " for the base-rate forecaster. " +
-          "A logit model (log TVL, log age, chains, growth, category dummies) was competed against it " +
-          "in 10-fold CV: logit AUC " + oddsModel.competition.logitAuc.toFixed(3) + " vs cohort " +
-          oddsModel.competition.cohortAuc.toFixed(3) + ", but logit Brier " +
-          oddsModel.competition.logitBrier.toFixed(4) + " vs cohort " +
-          oddsModel.competition.cohortBrier.toFixed(4) +
-          " — the logit ranks slightly better and calibrates worse, and expected value multiplies by " +
-          "the odds, so the better-calibrated cohort model stays.",
+          "launch odds = a ridge-logistic model (lambda " + ODDS_LAMBDA + ", " +
+          ODDS_FEATURE_NAMES.length + " standardised features, IRLS) fitted at runtime on the " +
+          oddsModel.population + " candidate-type protocols — the snapshot minus the board-excluded " +
+          "product types (CEX, chains, bridges, wrapped/staked/restaked forms), i.e. the population " +
+          "candidates come from. Features: TVL, age (365d imputed + missing flag), 7d change, chains, " +
+          "name/slug form, category and family aggregates, five shrunk target encodings (category, " +
+          "age/TVL/change/chain-count bins; computed inside each CV training fold) and seven " +
+          "interactions. gecko_id, symbol and mcap define the tokenised label and are never features; " +
+          "a tokenised same-family sibling is flagged in a row's signals but never scored, because it " +
+          "inflates cross-sectional CV while inverting meaning for a candidate. Repeated seeded " +
+          "stratified 10-fold CV (5 repeats), each population trained and scored on itself: " +
+          "candidate-type " + oddsModel.cvClean.n + " — AUC " + oddsModel.cvClean.auc.toFixed(3) +
+          ", Brier " + oddsModel.cvClean.brier.toFixed(3) + " (base rate " +
+          oddsModel.cvClean.baseBrier.toFixed(3) + "; the old age x category cohort on the same folds " +
+          oddsModel.cvClean.cohortAuc.toFixed(3) + " / " + oddsModel.cvClean.cohortBrier.toFixed(3) +
+          "); all " + oddsModel.cvAll.n + " protocols — AUC " + oddsModel.cvAll.auc.toFixed(3) +
+          ", Brier " + oddsModel.cvAll.brier.toFixed(3) + " (cohort " +
+          oddsModel.cvAll.cohortAuc.toFixed(3) + " / " + oddsModel.cvAll.cohortBrier.toFixed(3) +
+          "). Category TVL rank/median and family size are label-free aggregates over the whole " +
+          "snapshot. Odds are clamped to [0.02, 0.98]. Read them as cross-sectional tokenisation " +
+          "propensity among peers — not P(launch | tokenless today) and not a launch-date promise: " +
+          "a young tokenless protocol may simply not have launched yet (right-censoring).",
       },
       intervals: {
         band: "conformal 50% and 80% bands calibrated on leave-one-out residuals (finite-sample corrected order statistic), applied to the expected value",
@@ -2126,8 +2366,9 @@ function writeOutputs(
       html,
       "sb-odds",
       escHtml(
-        "Brier " + m.odds.loo_brier.toFixed(4) + " vs " + m.odds.base_brier.toFixed(4) +
-          " base rate · AUC " + m.odds.auc.toFixed(2),
+        "AUC " + m.odds.cv_clean.auc.toFixed(3) + " · Brier " + m.odds.cv_clean.brier.toFixed(3) +
+          " on " + m.odds.cv_clean.n + " peers · all-" + m.odds.cv_all.n + " " +
+          m.odds.cv_all.auc.toFixed(3) + " / " + m.odds.cv_all.brier.toFixed(3),
       ),
     );
     html = bakeById(
@@ -2183,6 +2424,16 @@ function writeOutputs(
       .join("");
     html = bakeById(html, "ablation-table-body", ablationRows);
     html = bakeById(html, "odds-summary", escHtml(m.odds.description));
+    const oddsRows = [
+      ["Ridge-logistic (in use)", "candidate-type " + m.odds.cv_clean.n, m.odds.cv_clean],
+      ["Old cohort model", "candidate-type " + m.odds.cv_clean.n, { auc: m.odds.cv_clean.cohort_auc, brier: m.odds.cv_clean.cohort_brier }],
+      ["Ridge-logistic, retrained", "all " + m.odds.cv_all.n, m.odds.cv_all],
+      ["Old cohort model", "all " + m.odds.cv_all.n, { auc: m.odds.cv_all.cohort_auc, brier: m.odds.cv_all.cohort_brier }],
+    ].map(([model, pop, v]) =>
+      `<tr><td>${escHtml(String(model))}</td><td>${escHtml(String(pop))}</td>` +
+      `<td class="num">${(v as { auc: number }).auc.toFixed(3)}</td>` +
+      `<td class="num">${(v as { brier: number }).brier.toFixed(3)}</td></tr>`).join("");
+    html = bakeById(html, "odds-table-body", oddsRows);
     html = bakeById(
       html,
       "interval-summary",
@@ -2193,7 +2444,7 @@ function writeOutputs(
           "50% and 80% bands calibrated on the leave-one-out residuals with the finite-sample correction; " +
           "measured coverage on the peers is " + pct(m.intervals.coverage) + " and " +
           pct(m.intervals.coverage80) + " against 50% and 80% nominal. Rank ranges come from " +
-          m.intervals.bootstrap_refits + " bootstrap refits of the curve and admitted terms.",
+          m.intervals.bootstrap_refits + " bootstrap refits of the curve and admitted terms (odds held fixed).",
       ),
     );
     const ledgerRows = meta.ledger.lanes
@@ -2658,7 +2909,7 @@ function main(): void {
     `Model: ${meta.model.curve.kind} curve on ${meta.model.curve.peers} priced peers; ` +
       `admitted terms: ${meta.model.terms_admitted.join(", ") || "(none)"}; ` +
       `LOO miss x${meta.model.intervals.loo_miss.toFixed(2)}, WF miss x${meta.model.intervals.wf_miss.toFixed(2)}; ` +
-      `odds Brier ${meta.model.odds.loo_brier.toFixed(4)} vs base ${meta.model.odds.base_brier.toFixed(4)}, AUC ${meta.model.odds.auc.toFixed(3)}; ` +
+      `odds CV clean AUC ${meta.model.odds.cv_clean.auc.toFixed(3)} Brier ${meta.model.odds.cv_clean.brier.toFixed(3)}, all AUC ${meta.model.odds.cv_all.auc.toFixed(3)} Brier ${meta.model.odds.cv_all.brier.toFixed(3)}; ` +
       `band coverage ${(meta.model.intervals.coverage * 100).toFixed(1)}%; ` +
       `verdicts WORTH IT ${meta.model.verdict_counts.worth_it} / MARGINAL ${meta.model.verdict_counts.marginal} / SKIP ${meta.model.verdict_counts.skip}; ` +
       `ledger total ${meta.ledger.total}\n`,

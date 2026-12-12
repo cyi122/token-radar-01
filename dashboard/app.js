@@ -459,15 +459,16 @@
       "Dots: the snapshot's priced peers (TVL vs actual market cap, log–log). Line: the fitted " +
       (model.curve ? model.curve.kind : "") + " size curve. Amber dot: this protocol's launch value."));
 
-    body.appendChild(el("h3", null, "Launch odds — the cohort record"));
+    body.appendChild(el("h3", null, "Launch odds — ridge-logistic propensity"));
     var od = r.odds_detail || {};
-    var oddsText = "Age bucket " + (od.bucket || "—") + " tokenises at " +
-      Math.round((od.bucket_rate || 0) * 100) + "%.";
-    if (od.cell_rate != null) {
-      oddsText += " The " + r.category + " cell inside that bucket (n=" + od.cell_n +
-        ") runs at " + Math.round(od.cell_rate * 100) + "% after shrinkage, and that is the rate used.";
-    } else {
-      oddsText += " No " + r.category + " cell of 12+ protocols exists in that bucket, so the bucket rate is used.";
+    var driverText = (od.drivers || []).map(function (d) {
+      return d.feature + " " + (d.contribution >= 0 ? "+" : "") + Number(d.contribution).toFixed(2);
+    }).join(", ");
+    var oddsText = "Fitted at runtime on " + (od.training_population || "—") +
+      " candidate-type peers (72 features, lambda 30). Strongest pushes on this row: " +
+      (driverText || "—") + ". Cross-sectional tokenisation propensity, not a launch-date promise.";
+    if (od.sibling_token) {
+      oddsText += " Caution: a same-family protocol already has a token; that is flagged here, never used as a feature.";
     }
     body.appendChild(el("p", null, oddsText));
 
@@ -506,7 +507,7 @@
     body.appendChild(ul);
 
     body.appendChild(el("p", "disclaimer",
-      "Values and odds are model estimates fitted on one snapshot, not predictions and not financial advice."));
+      "Values and odds are model estimates fitted on one snapshot — odds are tokenisation propensity among peers, not a launch promise — not predictions and not financial advice."));
     $("drawer").hidden = false;
     $("overlay").hidden = false;
     try {

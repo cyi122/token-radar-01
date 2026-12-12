@@ -122,7 +122,7 @@
       <div class="score-value" id="sb-curve">—</div>
     </div>
     <div class="panel score">
-      <div class="score-label">Launch odds, leave-one-out</div>
+      <div class="score-label">Launch odds, 10-fold CV ×5</div>
       <div class="score-value" id="sb-odds">—</div>
     </div>
     <div class="panel score">
@@ -196,8 +196,13 @@
       <tbody id="ablation-table-body"></tbody>
     </table>
 
-    <h3>3 · Launch odds: validated leave-one-out</h3>
+    <h3>3 · Launch odds: ridge-logistic, cross-validated on two populations</h3>
     <p id="odds-summary">—</p>
+    <table class="data-table">
+      <thead><tr><th>Odds model</th><th>Population (trained + scored)</th><th class="num">CV AUC</th><th class="num">CV Brier</th></tr></thead>
+      <tbody id="odds-table-body"></tbody>
+    </table>
+    <p class="muted">Repeated seeded stratified 10-fold CV (5 repeats); target encodings are recomputed inside each training fold. The headline population is the candidate-type set the board ranks from; the all-758 line is printed beside it so the choice of population cannot flatter the score.</p>
 
     <h3>4 · Intervals: stated with their measured coverage</h3>
     <p id="interval-summary">—</p>
